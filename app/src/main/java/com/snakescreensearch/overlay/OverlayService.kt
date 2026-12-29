@@ -202,8 +202,10 @@ class OverlayService : Service() {
             return
         }
 
-        // Pequeña espera para que la burbuja desaparezca antes de capturar.
+        // Captura inmediata: ocultamos la burbuja y capturamos en el siguiente frame
+        // para que la captura congelada no incluya la propia cápsula.
         mainHandler.postDelayed({
+            if (!snapshotState.active) return@postDelayed
             acc.captureScreenshot { bitmap ->
                 mainHandler.post {
                     if (snapshotState.active) {
@@ -212,7 +214,7 @@ class OverlayService : Service() {
                     }
                 }
             }
-        }, 90)
+        }, 50)
     }
 
     private fun showSnapshotWindow() {
@@ -221,11 +223,12 @@ class OverlayService : Service() {
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_FULLSCREEN or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT,
         )
+        params.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             params.layoutInDisplayCutoutMode =
                 WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
@@ -239,7 +242,7 @@ class OverlayService : Service() {
             setViewTreeSavedStateRegistryOwner(lifecycleOwner)
             setViewTreeViewModelStoreOwner(lifecycleOwner)
             setContent {
-                SssTheme {
+                SssTheme(darkTheme = true) {
                     SnapshotOverlay(
                         snapshot = snapshotState,
                         position = capsuleState.position,
