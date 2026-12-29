@@ -4,14 +4,22 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.PixelFormat
+import android.net.Uri
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
+import android.provider.Settings
 import android.view.Gravity
+import android.view.View
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.compose.ui.platform.ComposeView
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -20,12 +28,20 @@ import androidx.lifecycle.setViewTreeViewModelStoreOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.snakescreensearch.MainActivity
 import com.snakescreensearch.R
-import com.snakescreensearch.overlay.ui.CapsuleOverlay
+import com.snakescreensearch.accessibility.SssAccessibilityService
+import com.snakescreensearch.overlay.ui.CapsuleBubble
+import com.snakescreensearch.overlay.ui.SnapshotOverlay
 import com.snakescreensearch.prefs.SssPreferences
+import com.snakescreensearch.translation.LocalTranslator
 import com.snakescreensearch.ui.theme.SssTheme
 
 /**
- * Servicio de superposición que dibuja la cápsula flotante de SSS sobre el resto de apps.
+ * Servicio de superposición de SSS.
+ *
+ * - Dibuja la cápsula flotante en el borde configurado.
+ * - Al mantenerla pulsada (o al invocar el gesto de asistente) congela la
+ *   pantalla: captura una imagen y la muestra a pantalla completa, de modo que
+ *   el usuario ya no controla la app de fondo mientras trabaja sobre la captura.
  */
 class OverlayService : Service() {
 
@@ -33,12 +49,19 @@ class OverlayService : Service() {
     private lateinit var prefs: SssPreferences
     private lateinit var lifecycleOwner: OverlayLifecycleOwner
     private lateinit var capsuleState: CapsuleState
+    private val snapshotState = SnapshotState()
+    private val translator = LocalTranslator()
+
     private var capsuleView: ComposeView? = null
-    private var layoutParams: WindowManager.LayoutParams? = null
+    private var capsuleParams: WindowManager.LayoutParams? = null
+    private var snapshotView: ComposeView? = null
+
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun onCreate() {
         super.onCreate()
-        windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        isRunning = true
+        windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         prefs = SssPreferences(this)
         capsuleState = CapsuleState(prefs.capsulePosition, prefs.holdTimeMs)
 
@@ -50,30 +73,30 @@ class OverlayService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_REFRESH) refreshFromPreferences()
+        when (intent?.action) {
+            ACTION_REFRESH -> refreshFromPreferences()
+            ACTION_SNAPSHOT -> enterSnapshotMode()
+            ACTION_CLOSE_SNAPSHOT -> exitSnapshotMode()
+        }
         return START_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
-        capsuleView?.let { view ->
-            runCatching { windowManager.removeView(view) }
-        }
+        isRunning = false
+        removeSnapshotWindow()
+        capsuleView?.let { runCatching { windowManager.removeView(it) } }
         capsuleView = null
-        layoutParams = null
+        capsuleParams = null
         if (::lifecycleOwner.isInitialized) lifecycleOwner.onDestroy()
         super.onDestroy()
     }
 
-    private fun refreshFromPreferences() {
-        capsuleState.position = prefs.capsulePosition
-        capsuleState.holdTimeMs = prefs.holdTimeMs
-        capsuleState.expanded = false
-        updateCapsuleLayout()
-    }
+    // ---------------------------------------------------------------- cápsula
 
     private fun addCapsuleWindow() {
+        if (capsuleView != null) return
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -84,7 +107,7 @@ class OverlayService : Service() {
             PixelFormat.TRANSLUCENT,
         )
         applyPositionToParams(capsuleState.position, params)
-        layoutParams = params
+        capsuleParams = params
 
         val view = ComposeView(this).apply {
             setViewTreeLifecycleOwner(lifecycleOwner)
@@ -92,10 +115,9 @@ class OverlayService : Service() {
             setViewTreeViewModelStoreOwner(lifecycleOwner)
             setContent {
                 SssTheme {
-                    CapsuleOverlay(
+                    CapsuleBubble(
                         state = capsuleState,
-                        onOpenSettings = { openSettings() },
-                        onClose = { capsuleState.expanded = false },
+                        onActivate = { enterSnapshotMode() },
                     )
                 }
             }
@@ -104,15 +126,18 @@ class OverlayService : Service() {
         windowManager.addView(view, params)
     }
 
-    private fun updateCapsuleLayout() {
+    private fun refreshFromPreferences() {
+        capsuleState.position = prefs.capsulePosition
+        capsuleState.holdTimeMs = prefs.holdTimeMs
         val view = capsuleView ?: return
-        val params = layoutParams ?: return
+        val params = capsuleParams ?: return
         applyPositionToParams(capsuleState.position, params)
-        windowManager.updateViewLayout(view, params)
+        runCatching { windowManager.updateViewLayout(view, params) }
     }
 
     private fun applyPositionToParams(position: CapsulePosition, params: WindowManager.LayoutParams) {
-        val margin = (12 * resources.displayMetrics.density).toInt()
+        val density = resources.displayMetrics.density
+        val margin = (12 * density).toInt()
         when (position) {
             CapsulePosition.RIGHT -> {
                 params.gravity = Gravity.END or Gravity.CENTER_VERTICAL
@@ -129,24 +154,153 @@ class OverlayService : Service() {
             CapsulePosition.TOP -> {
                 params.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
                 params.x = 0
-                params.y = margin
+                params.y = margin + systemBarHeight("status_bar_height", 24 * density)
             }
 
             CapsulePosition.BOTTOM -> {
                 params.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
                 params.x = 0
-                params.y = margin
+                params.y = margin + systemBarHeight("navigation_bar_height", 24 * density)
             }
         }
     }
 
-    private fun openSettings() {
+    private fun systemBarHeight(resourceName: String, fallback: Float): Int {
+        val res = resources
+        val id = res.getIdentifier(resourceName, "dimen", "android")
+        return if (id > 0) res.getDimensionPixelSize(id) else fallback.toInt()
+    }
+
+    // ---------------------------------------------------------------- snapshot
+
+    /**
+     * Congela lo que hay en pantalla en este instante:
+     *  1. lee los nodos de texto de la ventana en primer plano (app de fondo);
+     *  2. oculta la burbuja y captura la pantalla;
+     *  3. muestra la captura a pantalla completa (bloquea la app de fondo).
+     */
+    private fun enterSnapshotMode() {
+        if (!Settings.canDrawOverlays(this)) {
+            Toast.makeText(this, "Concede el permiso de superposición a SSS", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (snapshotState.active) return
+
+        val acc = SssAccessibilityService.instance
+        val nodes = acc?.readScreenText().orEmpty()
+        snapshotState.prepare(nodes)
+        capsuleState.expanded = true
+        capsuleView?.visibility = View.GONE
+
+        if (acc == null) {
+            Toast.makeText(
+                this,
+                "Activa «Lectura de pantalla de SSS» en Accesibilidad",
+                Toast.LENGTH_LONG,
+            ).show()
+            showSnapshotWindow()
+            return
+        }
+
+        // Pequeña espera para que la burbuja desaparezca antes de capturar.
+        mainHandler.postDelayed({
+            acc.captureScreenshot { bitmap ->
+                mainHandler.post {
+                    if (snapshotState.active) {
+                        snapshotState.bitmap = bitmap
+                        showSnapshotWindow()
+                    }
+                }
+            }
+        }, 90)
+    }
+
+    private fun showSnapshotWindow() {
+        if (snapshotView != null) return
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT,
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            params.layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            params.fitInsetsTypes = 0
+        }
+
+        val view = ComposeView(this).apply {
+            setViewTreeLifecycleOwner(lifecycleOwner)
+            setViewTreeSavedStateRegistryOwner(lifecycleOwner)
+            setViewTreeViewModelStoreOwner(lifecycleOwner)
+            setContent {
+                SssTheme {
+                    SnapshotOverlay(
+                        snapshot = snapshotState,
+                        position = capsuleState.position,
+                        onClose = { exitSnapshotMode() },
+                        onCopy = { text -> copyToClipboard(text) },
+                        onTranslate = { text -> translator.translate(text) },
+                        onSearch = { text -> searchOnWeb(text) },
+                        onOpenSettings = {
+                            exitSnapshotMode()
+                            openSettings()
+                        },
+                    )
+                }
+            }
+        }
+        snapshotView = view
+        windowManager.addView(view, params)
+    }
+
+    private fun removeSnapshotWindow() {
+        snapshotView?.let { runCatching { windowManager.removeView(it) } }
+        snapshotView = null
+    }
+
+    private fun exitSnapshotMode() {
+        removeSnapshotWindow()
+        snapshotState.reset()
         capsuleState.expanded = false
+        capsuleView?.visibility = View.VISIBLE
+    }
+
+    // --------------------------------------------------------------- acciones
+
+    private fun copyToClipboard(text: String) {
+        val cm = getSystemService(ClipboardManager::class.java)
+        cm.setPrimaryClip(ClipData.newPlainText("SSS", text))
+        Toast.makeText(this, "Texto copiado", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun searchOnWeb(text: String) {
+        val query = Uri.encode(text)
+        // Buscador por defecto: DuckDuckGo (sin perfilado). Único punto que usa internet
+        // y solo cuando el usuario pulsa Buscar.
+        val url = "https://duckduckgo.com/?q=$query"
+        exitSnapshotMode()
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { startActivity(intent) }.onFailure {
+            Toast.makeText(this, "No hay navegador disponible", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun openSettings() {
         val intent = Intent(this, MainActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         }
         startActivity(intent)
     }
+
+    // ----------------------------------------------------------- notificación
 
     private fun createNotificationChannel() {
         val channel = NotificationChannel(
@@ -189,8 +343,15 @@ class OverlayService : Service() {
 
     companion object {
         const val ACTION_REFRESH = "com.snakescreensearch.overlay.ACTION_REFRESH"
+        const val ACTION_SNAPSHOT = "com.snakescreensearch.overlay.ACTION_SNAPSHOT"
+        const val ACTION_CLOSE_SNAPSHOT = "com.snakescreensearch.overlay.ACTION_CLOSE_SNAPSHOT"
         private const val CHANNEL_ID = "sss_overlay"
         private const val NOTIFICATION_ID = 1001
+
+        /** True mientras el servicio esté vivo en este proceso. */
+        @Volatile
+        var isRunning: Boolean = false
+            private set
 
         fun start(context: Context) {
             ContextCompat.startForegroundService(context, Intent(context, OverlayService::class.java))
@@ -205,6 +366,16 @@ class OverlayService : Service() {
             context.startService(
                 Intent(context, OverlayService::class.java).setAction(ACTION_REFRESH),
             )
+        }
+
+        /** Pide abrir el modo captura (usado por la cápsula y por el gesto de asistente). */
+        fun requestSnapshot(context: Context) {
+            val intent = Intent(context, OverlayService::class.java).setAction(ACTION_SNAPSHOT)
+            if (isRunning) {
+                context.startService(intent)
+            } else {
+                ContextCompat.startForegroundService(context, intent)
+            }
         }
     }
 }

@@ -32,7 +32,7 @@ class SssPreferences(context: Context) {
         private const val KEY_POSITION = "capsule_position"
         private const val KEY_HOLD_TIME = "hold_time_ms"
 
-        const val DEFAULT_HOLD_TIME_MS = 500
+        const val DEFAULT_HOLD_TIME_MS = 600
         const val MIN_HOLD_TIME_MS = 300
         const val MAX_HOLD_TIME_MS = 2000
     }

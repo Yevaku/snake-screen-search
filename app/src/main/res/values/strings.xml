@@ -8,4 +8,6 @@
     <string name="translate">Traducir</string>
     <string name="search">Buscar</string>
     <string name="copy">Copiar</string>
+    <string name="accessibility_service_label">Lectura de pantalla de SSS</string>
+    <string name="accessibility_service_description">Permite a Snake Screen Search leer el texto y capturar la pantalla solo cuando tú lo pides, para traducir, buscar o copiar texto. Todo el procesamiento ocurre en tu dispositivo.</string>
 </resources>
