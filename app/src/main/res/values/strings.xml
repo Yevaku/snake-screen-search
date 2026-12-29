@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Snake Screen Search</string>
+    <string name="action_settings">Ajustes</string>
+    <string name="close">Cerrar</string>
+    <string name="skip">Saltar</string>
+    <string name="next">Siguiente</string>
+    <string name="translate">Traducir</string>
+    <string name="search">Buscar</string>
+    <string name="copy">Copiar</string>
+</resources>
