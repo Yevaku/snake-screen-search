@@ -1,6 +1,7 @@
 package com.snakescreensearch
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -14,6 +15,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -24,6 +26,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -31,6 +34,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -47,9 +51,12 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.snakescreensearch.accessibility.SssAccessibilityService
 import com.snakescreensearch.overlay.CapsulePosition
 import com.snakescreensearch.overlay.OverlayService
+import com.snakescreensearch.prefs.HistoryEntry
 import com.snakescreensearch.prefs.SssPreferences
+import com.snakescreensearch.search.SearchProvider
 import com.snakescreensearch.ui.theme.SssTheme
 import kotlin.math.roundToInt
 
@@ -69,23 +76,224 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+private fun isAccessibilityEnabled(context: Context): Boolean {
+    val enabled = Settings.Secure.getString(
+        context.contentResolver,
+        Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+    ) ?: return false
+    val expected = "${context.packageName}/${SssAccessibilityService::class.java.name}"
+    return enabled.split(':').any { it.equals(expected, ignoreCase = true) }
+}
+
 @Composable
 private fun MainScreen() {
     val context = LocalContext.current
     val prefs = remember { SssPreferences(context) }
+    var onboardingDone by remember { mutableStateOf(prefs.onboardingDone) }
+
+    if (!onboardingDone) {
+        OnboardingScreen(
+            prefs = prefs,
+            onFinish = {
+                prefs.onboardingDone = true
+                onboardingDone = true
+            },
+        )
+    } else {
+        SettingsScreen(
+            prefs = prefs,
+            onReplayOnboarding = {
+                prefs.onboardingDone = false
+                onboardingDone = false
+            },
+        )
+    }
+}
+
+// ------------------------------------------------------------------ onboarding
+
+@Composable
+private fun OnboardingScreen(
+    prefs: SssPreferences,
+    onFinish: () -> Unit,
+) {
+    val context = LocalContext.current
+    var step by remember { mutableIntStateOf(0) }
+    var overlayOk by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
+    var accessibilityOk by remember { mutableStateOf(isAccessibilityEnabled(context)) }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                overlayOk = Settings.canDrawOverlays(context)
+                accessibilityOk = isAccessibilityEnabled(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(24.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = "Snake Screen Search",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = onFinish) { Text("Saltar") }
+        }
+
+        when (step) {
+            0 -> {
+                Text("Bienvenido", style = MaterialTheme.typography.titleLarge)
+                Text(
+                    "SSS busca, traduce y copia texto de cualquier pantalla sin salir de la app. " +
+                        "Todo el procesamiento (OCR y traducción) ocurre en tu dispositivo: " +
+                        "sin telemetría y sin conexión obligatoria.",
+                    style = MaterialTheme.typography.bodyLarge,
+                )
+                Button(onClick = { step = 1 }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Empezar")
+                }
+            }
+
+            1 -> {
+                Text("Permiso de superposición", style = MaterialTheme.typography.titleLarge)
+                Text(
+                    if (overlayOk) {
+                        "Concedido. SSS puede mostrar la cápsula sobre otras apps."
+                    } else {
+                        "Necesario para mostrar la cápsula flotante y el modo captura sobre otras apps."
+                    },
+                )
+                if (!overlayOk) {
+                    Button(
+                        onClick = {
+                            context.startActivity(
+                                Intent(
+                                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                    Uri.parse("package:${context.packageName}"),
+                                ),
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Conceder permiso") }
+                }
+                Button(
+                    onClick = { step = 2 },
+                    enabled = overlayOk,
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Siguiente") }
+            }
+
+            2 -> {
+                Text("Captura y OCR", style = MaterialTheme.typography.titleLarge)
+                Text(
+                    if (accessibilityOk) {
+                        "Servicio de accesibilidad activo. SSS puede capturar la pantalla cuando lo pides."
+                    } else {
+                        "Activa «Lectura de pantalla de SSS» en Accesibilidad para poder capturar la pantalla. " +
+                            "Solo se usa cuando tú activas SSS."
+                    },
+                )
+                if (!accessibilityOk) {
+                    Button(
+                        onClick = {
+                            context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Abrir Accesibilidad") }
+                }
+                Button(
+                    onClick = { step = 3 },
+                    enabled = accessibilityOk,
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Siguiente") }
+            }
+
+            else -> {
+                Text("Todo listo", style = MaterialTheme.typography.titleLarge)
+                Text(
+                    "Activa SSS y mantén pulsada la cápsula flotante (o el botón Assist) para congelar la pantalla. " +
+                        "Toca una palabra o dibuja un círculo alrededor de texto o de una imagen.",
+                )
+                if (!overlayOk) {
+                    Button(
+                        onClick = {
+                            context.startActivity(
+                                Intent(
+                                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                    Uri.parse("package:${context.packageName}"),
+                                ),
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Conceder superposición") }
+                }
+                Button(
+                    onClick = {
+                        if (Settings.canDrawOverlays(context)) {
+                            OverlayService.start(context)
+                            prefs.overlayEnabled = true
+                        }
+                        onFinish()
+                    },
+                    enabled = overlayOk && accessibilityOk,
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Activar SSS") }
+            }
+        }
+
+        Text(
+            "Sin telemetría · Tus datos no salen del dispositivo",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+// -------------------------------------------------------------------- ajustes
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SettingsScreen(
+    prefs: SssPreferences,
+    onReplayOnboarding: () -> Unit,
+) {
+    val context = LocalContext.current
 
     var overlayEnabled by remember { mutableStateOf(prefs.overlayEnabled) }
     var position by remember { mutableStateOf(prefs.capsulePosition) }
     var holdTimeMs by remember { mutableIntStateOf(prefs.holdTimeMs) }
+    var provider by remember { mutableStateOf(prefs.searchProvider) }
     var hasOverlayPermission by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
+    var hasAccessibility by remember { mutableStateOf(isAccessibilityEnabled(context)) }
+    var history by remember { mutableStateOf(prefs.historyEntries()) }
 
-    // Refresca el estado del permiso al volver desde la pantalla de ajustes del sistema.
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 hasOverlayPermission = Settings.canDrawOverlays(context)
+                hasAccessibility = isAccessibilityEnabled(context)
+                history = prefs.historyEntries()
+                overlayEnabled = prefs.overlayEnabled
+                position = prefs.capsulePosition
+                holdTimeMs = prefs.holdTimeMs
+                provider = prefs.searchProvider
+                // Si la cápsula estaba activada (p. ej. tras reiniciar o actualizar la app),
+                // vuelve a arrancar el servicio al abrir SSS.
+                if (prefs.overlayEnabled && hasOverlayPermission && !OverlayService.isRunning) {
+                    OverlayService.start(context)
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -109,7 +317,7 @@ private fun MainScreen() {
             fontWeight = FontWeight.Bold,
         )
         Text(
-            text = "Fase 1 · overlay y cápsula flotante",
+            text = "100% local y privado · sin telemetría",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -144,9 +352,37 @@ private fun MainScreen() {
                                 ),
                             )
                         },
-                    ) {
-                        Text("Conceder permiso")
-                    }
+                    ) { Text("Conceder permiso") }
+                }
+            }
+        }
+
+        // Servicio de accesibilidad (captura de pantalla + OCR)
+        Card(
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            ),
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text("Captura de pantalla (Accesibilidad)", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    text = if (hasAccessibility) {
+                        "Activo: SSS puede capturar la pantalla solo cuando tú lo activas."
+                    } else {
+                        "Actívalo para que SSS pueda congelar la pantalla y aplicar OCR local."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (!hasAccessibility) {
+                    OutlinedButton(
+                        onClick = {
+                            context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                        },
+                    ) { Text("Abrir Accesibilidad") }
                 }
             }
         }
@@ -230,5 +466,89 @@ private fun MainScreen() {
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+
+        // Proveedor de búsqueda de texto
+        Text("Proveedor de búsqueda", style = MaterialTheme.typography.titleMedium)
+        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+            SearchProvider.entries.forEachIndexed { index, option ->
+                SegmentedButton(
+                    selected = provider == option,
+                    onClick = {
+                        provider = option
+                        prefs.searchProvider = option
+                    },
+                    shape = SegmentedButtonDefaults.itemShape(
+                        index = index,
+                        count = SearchProvider.entries.size,
+                    ),
+                ) {
+                    Text(option.label)
+                }
+            }
+        }
+        Text(
+            text = "La búsqueda de imágenes usa DuckDuckGo Images.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        // Historial local
+        Card(
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            ),
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "Historial local",
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (history.isNotEmpty()) {
+                        TextButton(
+                            onClick = {
+                                prefs.clearHistory()
+                                history = emptyList()
+                            },
+                        ) { Text("Borrar") }
+                    }
+                }
+                if (history.isEmpty()) {
+                    Text(
+                        text = "Aún no hay búsquedas. Solo se guardan en este dispositivo.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    history.take(8).forEach { entry: HistoryEntry ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = entry.type,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            Text(
+                                text = entry.query,
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        TextButton(
+            onClick = onReplayOnboarding,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text("Ver introducción de nuevo")
+        }
+
+        Spacer(modifier = Modifier.padding(4.dp))
     }
 }

@@ -47,5 +47,11 @@ dependencies {
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
+    // OCR local y FOSS (Tesseract, Apache 2.0) — sin servicios de Google
+    implementation("com.github.adaptech-cz:Tesseract4Android:4.8.0") {
+        // El AAR estándar ya incluye las clases; JitPack además arrastra la variante OpenMP
+        // con las mismas clases y librerías nativas.
+        exclude(group = "com.github.adaptech-cz.Tesseract4Android", module = "tesseract4android-openmp")
+    }
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

@@ -5,20 +5,36 @@ import android.graphics.Rect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
 import com.snakescreensearch.accessibility.ScreenNode
+import com.snakescreensearch.search.SearchProvider
 import kotlin.math.abs
 import kotlin.math.min
-import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
-/** Palabra seleccionada por el usuario al tocar un texto de la captura. */
+/** Palabras seleccionadas por el usuario (toque en una palabra o lazo alrededor de texto). */
 data class TextSelection(
-    val nodeIndex: Int,
-    val wordStart: Int,
-    val wordEnd: Int,
-    val word: String,
-    /** Rectángulo ajustado a la palabra (no al bloque completo), en px de pantalla. */
+    /** Rectángulos ajustados a cada palabra seleccionada, en px de pantalla. */
+    val rects: List<Rect>,
+    /** Texto de cada palabra, en el mismo orden que [rects]. */
+    val words: List<String>,
+) {
+    val text: String
+        get() = words.joinToString(" ")
+
+    val bounds: Rect
+        get() {
+            val r = Rect()
+            rects.forEach { r.union(it) }
+            return r
+        }
+}
+
+/** Región dibujada a mano (lazo) para búsqueda de imágenes. */
+data class ImageSelection(
     val rect: Rect,
+    val path: List<Offset>,
+    val ocrText: String,
 )
 
 /** Sustitución de un bloque de texto original por su traducción, en el mismo sitio. */
@@ -30,11 +46,13 @@ data class TranslationPatch(
 )
 
 /**
- * Estado del modo captura (snapshot): la imagen congelada de la pantalla y los nodos
- * de texto detectados EN EL MOMENTO de activar SSS.
+ * Estado del modo captura (snapshot): la imagen congelada de la pantalla y las palabras
+ * detectadas por OCR en el MOMENTO de activar SSS.
  *
- * - No hay resaltado automático: la selección solo existe tras tocar una palabra.
- * - La selección es de palabra (como en un navegador), no un arrastre de rectángulo.
+ * - No hay resaltado automático: la selección solo existe tras tocar una palabra o
+ *   dibujar un lazo.
+ * - La selección de texto es por palabra/línea (estilo navegador).
+ * - El lazo sobre una zona sin texto selecciona una imagen para buscarla/compartirla.
  * - La traducción se aplica como parches que reemplazan el texto en su posición.
  */
 class SnapshotState {
@@ -44,21 +62,55 @@ class SnapshotState {
     var nodes by mutableStateOf<List<ScreenNode>>(emptyList())
 
     var selection by mutableStateOf<TextSelection?>(null)
-    val selectedText: String get() = selection?.word.orEmpty()
+    var imageSelection by mutableStateOf<ImageSelection?>(null)
+
+    /** Trazo que se está dibujando actualmente (para la estela visual). */
+    var lasso by mutableStateOf<List<Offset>>(emptyList())
+    var lassoActive by mutableStateOf(false)
+
+    /** True mientras el OCR local está procesando la captura. */
+    var ocrRunning by mutableStateOf(false)
 
     var patches by mutableStateOf<List<TranslationPatch>>(emptyList())
 
+    /** Proveedor de búsqueda de texto activo durante esta captura. */
+    var provider by mutableStateOf(SearchProvider.DUCKDUCKGO)
+
+    private var generation = 0
+
     fun prepare(nodes: List<ScreenNode>) {
+        generation++
         active = true
         bitmap = null
         this.nodes = nodes
         clearSelection()
+        imageSelection = null
+        lasso = emptyList()
+        lassoActive = false
         patches = emptyList()
+        ocrRunning = false
     }
 
+    /** Marca el inicio de un trabajo de OCR y devuelve el token de esta sesión. */
+    fun beginOcr(): Int {
+        ocrRunning = true
+        return generation
+    }
+
+    fun finishOcr(token: Int, ocrWords: List<ScreenNode>) {
+        if (!active || token != generation) return
+        if (ocrWords.isNotEmpty()) nodes = ocrWords
+        ocrRunning = false
+    }
+
+    fun failOcr(token: Int) {
+        if (active && token == generation) ocrRunning = false
+    }
+
+    // ------------------------------------------------------------- selección
+
     /**
-     * Selecciona la palabra del nodo de texto que está bajo (x, y).
-     * Devuelve true si se seleccionó algo; false si el toque no cayó sobre texto.
+     * Selecciona la palabra bajo (x, y). Devuelve true si se seleccionó algo.
      */
     fun selectAt(x: Float, y: Float, slopPx: Float): Boolean {
         val containing = nodes.withIndex()
@@ -75,53 +127,8 @@ class SnapshotState {
         } ?: return false
 
         val node = target.value
-        val text = node.text
-        if (text.isEmpty()) return false
-
-        val spans = WORD_REGEX.findAll(text).toList()
-        if (spans.isEmpty()) return false
-
-        val b = node.bounds
-        if (b.width() <= 0) return false
-        val fraction = ((x - b.left) / b.width()).coerceIn(0f, 0.9999f)
-        val charIndex = (fraction * text.length).toInt()
-
-        val span = spans.firstOrNull { charIndex in it.range } ?: spans.minByOrNull { r ->
-            min(abs(charIndex - r.range.first), abs(charIndex - r.range.last))
-        } ?: return false
-
-        val left = b.left + (b.width() * span.range.first / text.length.toFloat()).toInt()
-        val right = b.left + (b.width() * (span.range.last + 1) / text.length.toFloat()).toInt()
-
-        // Estima la línea real dentro del bloque (los TextView/WebView pueden agrupar
-        // varias líneas en un mismo nodo). Así el resaltado queda ajustado a la palabra.
-        val w = b.width().toFloat()
-        val h = b.height().toFloat()
-        val n = text.length.coerceAtLeast(1)
-        val fontEst = sqrt(w * h / (0.66f * n)).coerceAtLeast(8f)
-        val lineHeight = 1.25f * fontEst
-        val lines = (h / lineHeight).roundToInt().coerceIn(1, 60)
-        val lineIdx = ((charIndex.toFloat() / n) * lines).toInt().coerceIn(0, lines - 1)
-        val lineTop = b.top + (h * lineIdx / lines).toInt()
-        val lineBottom = if (lines == 1) {
-            b.bottom
-        } else {
-            b.top + (h * (lineIdx + 1) / lines).toInt()
-        }
-
-        val wordRect = Rect(
-            left,
-            lineTop,
-            maxOf(right, left + 2),
-            maxOf(lineBottom, lineTop + 2),
-        )
-        selection = TextSelection(
-            nodeIndex = target.index,
-            wordStart = span.range.first,
-            wordEnd = span.range.last + 1,
-            word = span.value,
-            rect = wordRect,
-        )
+        selection = TextSelection(listOf(Rect(node.bounds)), listOf(node.text))
+        imageSelection = null
         return true
     }
 
@@ -129,83 +136,289 @@ class SnapshotState {
         selection = null
     }
 
-    /** Reemplaza en pantalla la palabra seleccionada por su traducción. */
+    fun clearImageSelection() {
+        imageSelection = null
+    }
+
+    fun clearAllSelections() {
+        selection = null
+        imageSelection = null
+    }
+
+    // ------------------------------------------------------------------ lazo
+
+    fun beginLasso(point: Offset) {
+        lassoActive = true
+        lasso = listOf(point)
+        selection = null
+        imageSelection = null
+    }
+
+    fun addLassoPoint(point: Offset) {
+        if (!lassoActive) return
+        val last = lasso.lastOrNull()
+        if (last == null || (last - point).getDistance() > 2f) {
+            lasso = lasso + point
+        }
+    }
+
+    /**
+     * Al soltar el dedo: si el lazo encierra texto se seleccionan esas palabras;
+     * si no, se crea una selección de imagen (recorte) para buscar/compartir.
+     */
+    fun finishLasso() {
+        val points = lasso
+        lassoActive = false
+        lasso = emptyList()
+        if (points.size < 3) return
+
+        val minX = points.minOf { it.x }.toInt()
+        val minY = points.minOf { it.y }.toInt()
+        val maxX = points.maxOf { it.x }.toInt()
+        val maxY = points.maxOf { it.y }.toInt()
+        val rect = Rect(minX, minY, maxX, maxY)
+        val bmp = bitmap
+        if (bmp != null) {
+            if (!rect.intersect(0, 0, bmp.width, bmp.height)) return
+        }
+        if (rect.width() < 8 || rect.height() < 8) return
+
+        val enclosed = nodes.filter { node ->
+            val b = node.bounds
+            b.width() > 0 && b.height() > 0 &&
+                pointInPolygon((b.left + b.right) / 2f, (b.top + b.bottom) / 2f, points)
+        }
+        if (enclosed.isNotEmpty()) {
+            selection = TextSelection(
+                rects = enclosed.map { Rect(it.bounds) },
+                words = enclosed.map { it.text },
+            )
+            imageSelection = null
+        } else {
+            val ocrText = nodes
+                .filter { Rect.intersects(it.bounds, rect) }
+                .joinToString(" ") { it.text }
+                .trim()
+            selection = null
+            imageSelection = ImageSelection(rect = rect, path = points, ocrText = ocrText)
+        }
+    }
+
+    /** Recorta el bitmap original según la selección de imagen actual. */
+    fun cropImageSelection(): Bitmap? {
+        val sel = imageSelection ?: return null
+        val bmp = bitmap ?: return null
+        val safe = Rect(sel.rect)
+        if (!safe.intersect(0, 0, bmp.width, bmp.height)) return null
+        if (safe.width() < 1 || safe.height() < 1) return null
+        return runCatching {
+            Bitmap.createBitmap(bmp, safe.left, safe.top, safe.width(), safe.height())
+        }.getOrNull()
+    }
+
+    private fun pointInPolygon(x: Float, y: Float, poly: List<Offset>): Boolean {
+        var inside = false
+        var j = poly.size - 1
+        for (i in poly.indices) {
+            val pi = poly[i]
+            val pj = poly[j]
+            if (((pi.y > y) != (pj.y > y)) &&
+                (x < (pj.x - pi.x) * (y - pi.y) / (pj.y - pi.y) + pi.x)
+            ) {
+                inside = !inside
+            }
+            j = i
+        }
+        return inside
+    }
+
+    // ------------------------------------------------------------ traducción
+
+    /** Reemplaza en pantalla el texto seleccionado por su traducción. */
     fun translateSelection(translate: (String) -> String) {
         val sel = selection ?: return
-        val translated = translate(sel.word).trim()
-        if (translated.isBlank() || translated.equals(sel.word, ignoreCase = true)) return
-        addPatch(sel.rect, translated)
+        if (sel.rects.size == 1) {
+            val translated = translate(sel.text).trim()
+            if (translated.isBlank() || translated.equals(sel.text, ignoreCase = true)) return
+            addPatch(sel.rects[0], translated)
+            return
+        }
+        // Varias palabras (selección por lazo): se agrupan por línea y se traduce
+        // cada frase completa, sustituyéndola en el rectángulo de esa línea.
+        groupSelectedIntoLines(sel).forEach { (rect, text) ->
+            val translated = translate(text).trim()
+            if (translated.isNotBlank() && !translated.equals(text, ignoreCase = true)) {
+                addPatch(rect, translated)
+            }
+        }
+    }
+
+    private fun groupSelectedIntoLines(sel: TextSelection): List<Pair<Rect, String>> {
+        val items = sel.rects.zip(sel.words)
+            .sortedWith(compareBy({ it.first.top }, { it.first.left }))
+        val lines = mutableListOf<MutableList<Pair<Rect, String>>>()
+        for (item in items) {
+            val b = item.first
+            val line = lines.lastOrNull()
+            val last = line?.lastOrNull()?.first
+            val sameLine = last != null &&
+                abs(((last.top + last.bottom) / 2f) - ((b.top + b.bottom) / 2f)) <
+                maxOf(last.height(), b.height()).coerceAtLeast(1) * 0.7f
+            if (sameLine && line != null) line.add(item) else lines.add(mutableListOf(item))
+        }
+        return lines.map { line ->
+            val ordered = line.sortedBy { it.first.left }
+            val r = Rect()
+            ordered.forEach { r.union(it.first) }
+            r to ordered.joinToString(" ") { it.second }
+        }
     }
 
     /** Traduce todos los textos legibles de la captura y los sustituye en su sitio. */
     fun translateAll(translate: (String) -> String) {
-        // Primero los bloques grandes; si un nodo pequeño ya está cubierto por el
-        // texto de un bloque mayor, se omite para no pintar parches superpuestos.
-        val ordered = nodes.sortedByDescending {
-            it.bounds.width().toLong() * it.bounds.height().toLong()
-        }
-        val kept = mutableListOf<ScreenNode>()
-        for (node in ordered) {
-            val covered = kept.any { big ->
-                contains(big.bounds, node.bounds) &&
-                    big.text.contains(node.text, ignoreCase = true)
-            }
-            if (!covered) kept += node
-        }
-        kept.forEach { node ->
-            val translated = translate(node.text).trim()
-            if (translated.isNotBlank() && !translated.equals(node.text, ignoreCase = true)) {
-                addPatch(node.bounds, translated)
+        // Agrupa palabras de OCR en líneas para traducir frases coherentes.
+        val blocks = groupIntoBlocks()
+        blocks.forEach { (rect, text) ->
+            val translated = translate(text).trim()
+            if (translated.isNotBlank() && !translated.equals(text, ignoreCase = true)) {
+                addPatch(rect, translated)
             }
         }
     }
 
-    private fun contains(outer: Rect, inner: Rect): Boolean =
-        inner.left >= outer.left && inner.top >= outer.top &&
-            inner.right <= outer.right && inner.bottom <= outer.bottom
+    /**
+     * Agrupa las palabras del OCR en bloques por línea (misma altura y cercanía)
+     * para que la traducción conserve las frases completas.
+     */
+    private fun groupIntoBlocks(): List<Pair<Rect, String>> {
+        if (nodes.isEmpty()) return emptyList()
+        val sorted = nodes.sortedWith(compareBy({ it.bounds.top }, { it.bounds.left }))
+        val lines = mutableListOf<MutableList<ScreenNode>>()
+        for (word in sorted) {
+            val b = word.bounds
+            val line = lines.lastOrNull()
+            val last = line?.lastOrNull()
+            val sameLine = last != null &&
+                abs(((last.bounds.top + last.bounds.bottom) / 2f) - ((b.top + b.bottom) / 2f)) <
+                maxOf(last.bounds.height(), b.height()) * 0.6f
+            if (sameLine) line.add(word) else lines.add(mutableListOf(word))
+        }
+        return lines.map { line ->
+            val ordered = line.sortedBy { it.bounds.left }
+            val r = Rect()
+            ordered.forEach { r.union(it.bounds) }
+            r to ordered.joinToString(" ") { it.text }
+        }
+    }
 
     private fun addPatch(rect: Rect, text: String) {
         if (rect.width() <= 0 || rect.height() <= 0) return
-        val (bg, fg) = colorsFor(rect)
-        val patch = TranslationPatch(rect, text, bg, fg)
-        patches = patches.filterNot { it.rect == rect } + patch
+        val bmp = bitmap
+        val target = Rect(rect)
+        if (bmp != null) {
+            // Un pequeño margen cubre los bordes suavizados del texto original.
+            target.inset(-2, -1)
+            target.left = target.left.coerceIn(0, bmp.width - 1)
+            target.top = target.top.coerceIn(0, bmp.height - 1)
+            target.right = target.right.coerceIn(target.left + 1, bmp.width)
+            target.bottom = target.bottom.coerceIn(target.top + 1, bmp.height)
+        }
+        val (bg, fg) = colorsFor(target, rect)
+        val patch = TranslationPatch(target, text, bg, fg)
+        // Si una zona ya estaba cubierta en su mayor parte por otro parche, se sustituye.
+        patches = patches.filterNot { old ->
+            val inter = Rect(old.rect)
+            if (!inter.intersect(target)) return@filterNot false
+            val oldArea = old.rect.width().toLong() * old.rect.height()
+            val newArea = target.width().toLong() * target.height()
+            val interArea = inter.width().toLong() * inter.height()
+            interArea * 2 >= minOf(oldArea, newArea)
+        } + patch
     }
 
-    /** Toma el color de fondo real de la captura para que el reemplazo no se note. */
-    private fun colorsFor(rect: Rect): Pair<Int, Int> {
+    /**
+     * Toma el color de fondo real de la captura (muestreando el marco alrededor
+     * del texto) y el color del texto original (el más contrastado del interior),
+     * para que el reemplazo no se note.
+     */
+    private fun colorsFor(sampleRect: Rect, textRect: Rect): Pair<Int, Int> {
         val bmp = bitmap
         if (bmp == null) return 0xFF1B1B1F.toInt() to 0xFFFFFFFF.toInt()
-        val l = rect.left.coerceIn(0, bmp.width - 1)
-        val t = rect.top.coerceIn(0, bmp.height - 1)
-        val r = rect.right.coerceIn(l + 1, bmp.width)
-        val b = rect.bottom.coerceIn(t + 1, bmp.height)
 
-        // Toma el color dominante (cuantizado) para ignorar el texto y quedarnos
-        // con el fondo real de la zona.
-        val buckets = HashMap<Int, LongArray>()
-        for (fy in 0 until 7) {
-            for (fx in 0 until 7) {
-                val px = (l + (r - l) * (fx * 2 + 1) / 14).coerceIn(0, bmp.width - 1)
-                val py = (t + (b - t) * (fy * 2 + 1) / 14).coerceIn(0, bmp.height - 1)
-                val c = bmp.getPixel(px, py)
+        fun bucketKey(r: Int, g: Int, b: Int): Int =
+            ((r shr 4) shl 8) or ((g shr 4) shl 4) or (b shr 4)
+
+        fun sampleRectBuckets(rect: Rect, steps: Int, border: Boolean): Map<Int, LongArray> {
+            val buckets = HashMap<Int, LongArray>()
+            val l = rect.left.coerceIn(0, bmp.width - 1)
+            val t = rect.top.coerceIn(0, bmp.height - 1)
+            val r = rect.right.coerceIn(l + 1, bmp.width)
+            val b = rect.bottom.coerceIn(t + 1, bmp.height)
+            fun add(px: Int, py: Int) {
+                val c = bmp.getPixel(px.coerceIn(0, bmp.width - 1), py.coerceIn(0, bmp.height - 1))
                 val rr = (c shr 16) and 0xFF
                 val gg = (c shr 8) and 0xFF
                 val bb = c and 0xFF
-                val key = ((rr shr 4) shl 8) or ((gg shr 4) shl 4) or (bb shr 4)
-                val acc = buckets.getOrPut(key) { LongArray(4) }
+                val acc = buckets.getOrPut(bucketKey(rr, gg, bb)) { LongArray(4) }
                 acc[0] += rr
                 acc[1] += gg
                 acc[2] += bb
                 acc[3]++
             }
+            if (border) {
+                for (i in 0..steps) {
+                    val x = l + (r - l) * i / steps
+                    val y = t + (b - t) * i / steps
+                    add(if (i == 0 || i == steps) x else x, t)
+                    add(x, b - 1)
+                    add(l, y)
+                    add(r - 1, y)
+                }
+            } else {
+                for (fy in 0 until steps) {
+                    for (fx in 0 until steps) {
+                        val px = l + (r - l) * (fx * 2 + 1) / (steps * 2)
+                        val py = t + (b - t) * (fy * 2 + 1) / (steps * 2)
+                        add(px, py)
+                    }
+                }
+            }
+            return buckets
         }
-        val dominant = buckets.values.maxByOrNull { it[3] } ?: longArrayOf(31, 31, 31, 1)
-        val rr = (dominant[0] / dominant[3]).toInt()
-        val gg = (dominant[1] / dominant[3]).toInt()
-        val bb = (dominant[2] / dominant[3]).toInt()
-        val bg = (0xFF shl 24) or (rr shl 16) or (gg shl 8) or bb
-        val luminance = 0.299 * rr + 0.587 * gg + 0.114 * bb
-        val fg = if (luminance > 140) 0xFF101010.toInt() else 0xFFF5F5F5.toInt()
+
+        fun avg(bucket: LongArray): Triple<Int, Int, Int> = Triple(
+            (bucket[0] / bucket[3]).toInt(),
+            (bucket[1] / bucket[3]).toInt(),
+            (bucket[2] / bucket[3]).toInt(),
+        )
+
+        val bgBuckets = sampleRectBuckets(sampleRect, 5, border = true)
+        val dominantBg = bgBuckets.values.maxByOrNull { it[3] } ?: longArrayOf(27, 27, 27, 1)
+        val (br, bgG, bb) = avg(dominantBg)
+        val bg = (0xFF shl 24) or (br shl 16) or (bgG shl 8) or bb
+
+        // Color del texto original: el grupo interior más alejado del fondo.
+        val fgBuckets = sampleRectBuckets(textRect, 5, border = false)
+        var bestFg: Triple<Int, Int, Int>? = null
+        var bestDist = 0.0
+        for (bucket in fgBuckets.values) {
+            val (r, g, b) = avg(bucket)
+            val dr = r - br
+            val dg = g - bgG
+            val db = b - bb
+            val dist = sqrt((dr * dr + dg * dg + db * db).toDouble())
+            if (dist > bestDist) {
+                bestDist = dist
+                bestFg = Triple(r, g, b)
+            }
+        }
+        val fg = if (bestFg != null && bestDist >= 60.0) {
+            val (r, g, b) = bestFg
+            (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+        } else {
+            val luminance = 0.299 * br + 0.587 * bgG + 0.114 * bb
+            if (luminance > 140) 0xFF101010.toInt() else 0xFFF5F5F5.toInt()
+        }
         return bg to fg
     }
 
@@ -224,14 +437,15 @@ class SnapshotState {
     }
 
     fun reset() {
+        generation++
         active = false
         bitmap = null
         nodes = emptyList()
         clearSelection()
+        imageSelection = null
+        lasso = emptyList()
+        lassoActive = false
+        ocrRunning = false
         patches = emptyList()
-    }
-
-    private companion object {
-        val WORD_REGEX = Regex("\\S+")
     }
 }

@@ -23,17 +23,22 @@ import android.widget.Toast
 import androidx.compose.ui.platform.ComposeView
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.lifecycle.setViewTreeLifecycleOwner
 import androidx.lifecycle.setViewTreeViewModelStoreOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.snakescreensearch.MainActivity
 import com.snakescreensearch.R
 import com.snakescreensearch.accessibility.SssAccessibilityService
+import com.snakescreensearch.ocr.OcrEngine
 import com.snakescreensearch.overlay.ui.CapsuleBubble
 import com.snakescreensearch.overlay.ui.SnapshotOverlay
 import com.snakescreensearch.prefs.SssPreferences
+import com.snakescreensearch.search.imageSearchUrl
 import com.snakescreensearch.translation.LocalTranslator
 import com.snakescreensearch.ui.theme.SssTheme
+import java.io.File
+import java.util.concurrent.Executors
 
 /**
  * Servicio de superposición de SSS.
@@ -51,6 +56,10 @@ class OverlayService : Service() {
     private lateinit var capsuleState: CapsuleState
     private val snapshotState = SnapshotState()
     private val translator = LocalTranslator()
+    private val ocrEngine by lazy { OcrEngine(this) }
+    private val ocrExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "sss-ocr").apply { isDaemon = true }
+    }
 
     private var capsuleView: ComposeView? = null
     private var capsuleParams: WindowManager.LayoutParams? = null
@@ -86,10 +95,10 @@ class OverlayService : Service() {
     override fun onDestroy() {
         isRunning = false
         removeSnapshotWindow()
-        capsuleView?.let { runCatching { windowManager.removeView(it) } }
-        capsuleView = null
-        capsuleParams = null
+        removeCapsuleWindow()
         if (::lifecycleOwner.isInitialized) lifecycleOwner.onDestroy()
+        runCatching { ocrExecutor.shutdownNow() }
+        runCatching { ocrEngine.release() }
         super.onDestroy()
     }
 
@@ -189,8 +198,11 @@ class OverlayService : Service() {
         val acc = SssAccessibilityService.instance
         val nodes = acc?.readScreenText().orEmpty()
         snapshotState.prepare(nodes)
+        snapshotState.provider = prefs.searchProvider
         capsuleState.expanded = true
-        capsuleView?.visibility = View.GONE
+        // Retiramos la ventana de la cápsula (no basta con GONE: el compositor
+        // puede conservar su último fotograma y colarla en la captura).
+        removeCapsuleWindow()
 
         if (acc == null) {
             Toast.makeText(
@@ -202,8 +214,8 @@ class OverlayService : Service() {
             return
         }
 
-        // Captura inmediata: ocultamos la burbuja y capturamos en el siguiente frame
-        // para que la captura congelada no incluya la propia cápsula.
+        // Captura inmediata: la burbuja ya se retiró; esperamos un par de frames
+        // para que el compositor aplique la retirada y no aparezca en la captura.
         mainHandler.postDelayed({
             if (!snapshotState.active) return@postDelayed
             acc.captureScreenshot { bitmap ->
@@ -211,10 +223,30 @@ class OverlayService : Service() {
                     if (snapshotState.active) {
                         snapshotState.bitmap = bitmap
                         showSnapshotWindow()
+                        if (bitmap != null) startOcr(bitmap)
                     }
                 }
             }
-        }, 50)
+        }, 120)
+    }
+
+    /**
+     * Lanza el OCR local en segundo plano. Mientras tanto se muestran los nodos de
+     * accesibilidad como respaldo; al terminar, las palabras del OCR (con rectángulos
+     * exactos) sustituyen a los nodos aproximados.
+     */
+    private fun startOcr(bitmap: android.graphics.Bitmap) {
+        val token = snapshotState.beginOcr()
+        ocrExecutor.execute {
+            val words = runCatching { ocrEngine.recognize(bitmap) }.getOrElse { emptyList() }
+            mainHandler.post {
+                if (snapshotState.active) {
+                    snapshotState.finishOcr(token, words)
+                } else {
+                    snapshotState.failOcr(token)
+                }
+            }
+        }
     }
 
     private fun showSnapshotWindow() {
@@ -250,6 +282,13 @@ class OverlayService : Service() {
                         onCopy = { text -> copyToClipboard(text) },
                         onTranslate = { text -> translator.translate(text) },
                         onSearch = { text -> searchOnWeb(text) },
+                        onSearchImage = { text -> searchImageOnWeb(text) },
+                        onShareImage = { shareImageSelection() },
+                        onCycleProvider = {
+                            val next = snapshotState.provider.next()
+                            snapshotState.provider = next
+                            prefs.searchProvider = next
+                        },
                         onOpenSettings = {
                             exitSnapshotMode()
                             openSettings()
@@ -262,6 +301,15 @@ class OverlayService : Service() {
         windowManager.addView(view, params)
     }
 
+    private fun removeCapsuleWindow() {
+        capsuleView?.let { view ->
+            view.visibility = View.GONE
+            runCatching { windowManager.removeViewImmediate(view) }
+        }
+        capsuleView = null
+        capsuleParams = null
+    }
+
     private fun removeSnapshotWindow() {
         snapshotView?.let { runCatching { windowManager.removeView(it) } }
         snapshotView = null
@@ -271,7 +319,7 @@ class OverlayService : Service() {
         removeSnapshotWindow()
         snapshotState.reset()
         capsuleState.expanded = false
-        capsuleView?.visibility = View.VISIBLE
+        addCapsuleWindow()
     }
 
     // --------------------------------------------------------------- acciones
@@ -283,16 +331,63 @@ class OverlayService : Service() {
     }
 
     private fun searchOnWeb(text: String) {
-        val query = Uri.encode(text)
-        // Buscador por defecto: DuckDuckGo (sin perfilado). Único punto que usa internet
-        // y solo cuando el usuario pulsa Buscar.
-        val url = "https://duckduckgo.com/?q=$query"
+        // Único punto que usa internet, y solo cuando el usuario pulsa Buscar.
+        val provider = snapshotState.provider
+        val url = provider.textSearchUrl(text)
+        prefs.addHistory(provider.label, text)
+        openUrl(url)
+    }
+
+    private fun searchImageOnWeb(text: String) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        prefs.addHistory("Imágenes", clean)
+        openUrl(imageSearchUrl(clean))
+    }
+
+    private fun openUrl(url: String) {
         exitSnapshotMode()
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         runCatching { startActivity(intent) }.onFailure {
             Toast.makeText(this, "No hay navegador disponible", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    /** Guarda el recorte seleccionado en caché y lo comparte con otra app. */
+    private fun shareImageSelection() {
+        val crop = snapshotState.cropImageSelection()
+        if (crop == null) {
+            Toast.makeText(this, "No hay recorte para compartir", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val dir = File(cacheDir, "shared").apply { mkdirs() }
+        val file = File(dir, "sss_crop.png")
+        val saved = runCatching {
+            file.outputStream().use { out -> crop.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out) }
+        }.getOrDefault(false)
+        if (!saved) {
+            Toast.makeText(this, "No se pudo preparar la imagen", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val uri = runCatching {
+            FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+        }.getOrNull()
+        exitSnapshotMode()
+        if (uri == null) {
+            Toast.makeText(this, "No se pudo compartir la imagen", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "image/png"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching {
+            startActivity(Intent.createChooser(send, "Compartir recorte").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.onFailure {
+            Toast.makeText(this, "No hay apps para compartir", Toast.LENGTH_SHORT).show()
         }
     }
 
