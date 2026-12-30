@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import com.snakescreensearch.accessibility.ScreenNode
+import com.snakescreensearch.search.ImageProvider
 import com.snakescreensearch.search.SearchProvider
 import kotlin.math.abs
 import kotlin.math.min
@@ -75,6 +76,9 @@ class SnapshotState {
 
     /** Proveedor de búsqueda de texto activo durante esta captura. */
     var provider by mutableStateOf(SearchProvider.DUCKDUCKGO)
+
+    /** Proveedor de búsqueda de imágenes activo durante esta captura. */
+    var imageProvider by mutableStateOf(ImageProvider.DUCKDUCKGO)
 
     private var generation = 0
 

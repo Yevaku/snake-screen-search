@@ -1,8 +1,12 @@
 package com.snakescreensearch.prefs
 
 import android.content.Context
+import com.snakescreensearch.ocr.OcrLanguage
 import com.snakescreensearch.overlay.CapsulePosition
+import com.snakescreensearch.search.ImageProvider
 import com.snakescreensearch.search.SearchProvider
+import com.snakescreensearch.translation.TranslationTarget
+import com.snakescreensearch.ui.theme.ThemeMode
 import org.json.JSONArray
 
 /** Entrada del historial local de búsquedas (nunca sale del dispositivo). */
@@ -40,6 +44,25 @@ class SssPreferences(context: Context) {
     var searchProvider: SearchProvider
         get() = SearchProvider.fromName(prefs.getString(KEY_PROVIDER, null))
         set(value) = prefs.edit().putString(KEY_PROVIDER, value.name).apply()
+
+    var imageProvider: ImageProvider
+        get() = ImageProvider.fromName(prefs.getString(KEY_IMAGE_PROVIDER, null))
+        set(value) = prefs.edit().putString(KEY_IMAGE_PROVIDER, value.name).apply()
+
+    var ocrLanguage: OcrLanguage
+        get() = OcrLanguage.fromName(prefs.getString(KEY_OCR_LANGUAGE, null))
+        set(value) = prefs.edit().putString(KEY_OCR_LANGUAGE, value.name).apply()
+
+    var translationTarget: TranslationTarget
+        get() = TranslationTarget.fromName(
+            prefs.getString(KEY_TRANSLATION_TARGET, null),
+            TranslationTarget.defaultTarget(),
+        )
+        set(value) = prefs.edit().putString(KEY_TRANSLATION_TARGET, value.name).apply()
+
+    var themeMode: ThemeMode
+        get() = ThemeMode.fromName(prefs.getString(KEY_THEME_MODE, null))
+        set(value) = prefs.edit().putString(KEY_THEME_MODE, value.name).apply()
 
     var onboardingDone: Boolean
         get() = prefs.getBoolean(KEY_ONBOARDING_DONE, false)
@@ -92,6 +115,10 @@ class SssPreferences(context: Context) {
         private const val KEY_POSITION = "capsule_position"
         private const val KEY_HOLD_TIME = "hold_time_ms"
         private const val KEY_PROVIDER = "search_provider"
+        private const val KEY_IMAGE_PROVIDER = "image_provider"
+        private const val KEY_OCR_LANGUAGE = "ocr_language"
+        private const val KEY_TRANSLATION_TARGET = "translation_target"
+        private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_ONBOARDING_DONE = "onboarding_done"
         private const val KEY_HISTORY = "search_history"
         private const val HISTORY_SEP = "\u001F"

@@ -17,38 +17,55 @@ class OcrEngine(context: Context) {
 
     private val appContext = context.applicationContext
     private val lock = Any()
-    private var api: TessBaseAPI? = null
-    private var initialized = false
-    private var initFailed = false
+    @Volatile private var api: TessBaseAPI? = null
+    @Volatile private var currentLanguage: String? = null
+    @Volatile private var failedLanguage: String? = null
+    @Volatile private var assetsReady = false
 
-    /** True si el motor ya está listo (para no repetir el coste de inicialización). */
-    val isReady: Boolean get() = initialized && !initFailed
+    /** True si el motor ya está listo para el idioma indicado. */
+    fun isReady(language: String): Boolean =
+        api != null && currentLanguage == language && failedLanguage != language
 
-    private fun ensureInit(): TessBaseAPI? {
-        if (initialized) return if (initFailed) null else api
-        synchronized(lock) {
-            if (initialized) return if (initFailed) null else api
-            initialized = true
-            try {
-                val dataDir = File(appContext.filesDir, "tessdata")
-                if (!dataDir.exists()) dataDir.mkdirs()
-                val assetManager = appContext.assets
-                val assetFiles = assetManager.list("tessdata").orEmpty()
-                for (name in assetFiles) {
-                    val dest = File(dataDir, name)
-                    // Copia si no existe o si cambió el tamaño (actualización de assets)
-                    val expected = assetSize(assetManager, "tessdata/$name")
-                    if (!dest.exists() || (expected > 0 && dest.length() != expected)) {
-                        assetManager.open("tessdata/$name").use { input ->
-                            dest.outputStream().use { output -> input.copyTo(output) }
-                        }
-                    }
+    /** Preinicializa el motor (copia de assets + carga del modelo) fuera del primer uso. */
+    fun warmUp(language: String) {
+        ensureInit(language)
+    }
+
+    private fun copyAssetsOnce() {
+        if (assetsReady) return
+        val dataDir = File(appContext.filesDir, "tessdata")
+        if (!dataDir.exists()) dataDir.mkdirs()
+        val assetManager = appContext.assets
+        val assetFiles = assetManager.list("tessdata").orEmpty()
+        for (name in assetFiles) {
+            val dest = File(dataDir, name)
+            // Copia si no existe o si cambió el tamaño (actualización de assets)
+            val expected = assetSize(assetManager, "tessdata/$name")
+            if (!dest.exists() || (expected > 0 && dest.length() != expected)) {
+                assetManager.open("tessdata/$name").use { input ->
+                    dest.outputStream().use { output -> input.copyTo(output) }
                 }
+            }
+        }
+        assetsReady = true
+    }
+
+    private fun ensureInit(language: String): TessBaseAPI? {
+        if (api != null && currentLanguage == language) return api
+        if (failedLanguage == language) return null
+        synchronized(lock) {
+            if (api != null && currentLanguage == language) return api
+            if (failedLanguage == language) return null
+            try {
+                copyAssetsOnce()
+                runCatching { api?.recycle() }
+                api = null
+                currentLanguage = null
                 val engine = TessBaseAPI()
                 engine.setPageSegMode(TessBaseAPI.PageSegMode.PSM_SPARSE_TEXT)
                 val ok = engine.init(
                     appContext.filesDir.absolutePath,
-                    LANGUAGES,
+                    language,
                     TessBaseAPI.OEM_LSTM_ONLY,
                 )
                 if (ok) {
@@ -56,13 +73,16 @@ class OcrEngine(context: Context) {
                     // DPI típico de pantallas Android; ayuda a Tesseract a estimar tamaños.
                     engine.setVariable("user_defined_dpi", "420")
                     api = engine
+                    currentLanguage = language
+                    failedLanguage = null
                 } else {
-                    initFailed = true
+                    runCatching { engine.recycle() }
+                    failedLanguage = language
                 }
             } catch (t: Throwable) {
-                initFailed = true
+                failedLanguage = language
             }
-            return if (initFailed) null else api
+            return if (failedLanguage == language) null else api
         }
     }
 
@@ -74,11 +94,12 @@ class OcrEngine(context: Context) {
         }
 
     /**
-     * Reconoce el texto de la captura y devuelve las palabras detectadas en orden
-     * de lectura, con coordenadas de pantalla (la captura es de pantalla completa).
+     * Reconoce el texto de la captura con los idiomas Tesseract indicados (p. ej.
+     * "spa+eng") y devuelve las palabras detectadas en orden de lectura, con
+     * coordenadas de pantalla (la captura es de pantalla completa).
      */
-    fun recognize(bitmap: Bitmap): List<ScreenNode> {
-        val engine = ensureInit() ?: return emptyList()
+    fun recognize(bitmap: Bitmap, language: String = "spa+eng"): List<ScreenNode> {
+        val engine = ensureInit(language) ?: return emptyList()
         synchronized(lock) {
             return try {
                 engine.setImage(bitmap)
@@ -98,7 +119,6 @@ class OcrEngine(context: Context) {
                         if (conf < MIN_CONFIDENCE) continue
                         val rect = iterator.getBoundingRect(TessBaseAPI.PageIteratorLevel.RIL_WORD)
                         if (rect.width() >= 2 && rect.height() >= 2) {
-                            // Pequeño margen para que el toque sea cómodo en palabras cortas.
                             out += ScreenNode(text = text, bounds = rect)
                         }
                     } while (iterator.next(TessBaseAPI.PageIteratorLevel.RIL_WORD))
@@ -118,12 +138,12 @@ class OcrEngine(context: Context) {
         synchronized(lock) {
             runCatching { api?.recycle() }
             api = null
-            initialized = false
+            currentLanguage = null
+            failedLanguage = null
         }
     }
 
     private companion object {
-        const val LANGUAGES = "spa+eng"
         const val MIN_CONFIDENCE = 35f
     }
 }

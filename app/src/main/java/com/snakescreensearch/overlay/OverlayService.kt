@@ -34,7 +34,6 @@ import com.snakescreensearch.ocr.OcrEngine
 import com.snakescreensearch.overlay.ui.CapsuleBubble
 import com.snakescreensearch.overlay.ui.SnapshotOverlay
 import com.snakescreensearch.prefs.SssPreferences
-import com.snakescreensearch.search.imageSearchUrl
 import com.snakescreensearch.translation.LocalTranslator
 import com.snakescreensearch.ui.theme.SssTheme
 import java.io.File
@@ -79,6 +78,11 @@ class OverlayService : Service() {
 
         lifecycleOwner = OverlayLifecycleOwner().apply { onCreate() }
         addCapsuleWindow()
+
+        // Precalienta el OCR (copia de modelos y carga en memoria) para que la
+        // primera captura no pague el coste de inicialización.
+        val warmLanguage = prefs.ocrLanguage.tessLanguages
+        ocrExecutor.execute { runCatching { ocrEngine.warmUp(warmLanguage) } }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -138,6 +142,10 @@ class OverlayService : Service() {
     private fun refreshFromPreferences() {
         capsuleState.position = prefs.capsulePosition
         capsuleState.holdTimeMs = prefs.holdTimeMs
+        val language = prefs.ocrLanguage.tessLanguages
+        if (!ocrEngine.isReady(language)) {
+            ocrExecutor.execute { runCatching { ocrEngine.warmUp(language) } }
+        }
         val view = capsuleView ?: return
         val params = capsuleParams ?: return
         applyPositionToParams(capsuleState.position, params)
@@ -199,6 +207,7 @@ class OverlayService : Service() {
         val nodes = acc?.readScreenText().orEmpty()
         snapshotState.prepare(nodes)
         snapshotState.provider = prefs.searchProvider
+        snapshotState.imageProvider = prefs.imageProvider
         capsuleState.expanded = true
         // Retiramos la ventana de la cápsula (no basta con GONE: el compositor
         // puede conservar su último fotograma y colarla en la captura).
@@ -237,8 +246,9 @@ class OverlayService : Service() {
      */
     private fun startOcr(bitmap: android.graphics.Bitmap) {
         val token = snapshotState.beginOcr()
+        val languages = prefs.ocrLanguage.tessLanguages
         ocrExecutor.execute {
-            val words = runCatching { ocrEngine.recognize(bitmap) }.getOrElse { emptyList() }
+            val words = runCatching { ocrEngine.recognize(bitmap, languages) }.getOrElse { emptyList() }
             mainHandler.post {
                 if (snapshotState.active) {
                     snapshotState.finishOcr(token, words)
@@ -280,7 +290,7 @@ class OverlayService : Service() {
                         position = capsuleState.position,
                         onClose = { exitSnapshotMode() },
                         onCopy = { text -> copyToClipboard(text) },
-                        onTranslate = { text -> translator.translate(text) },
+                        onTranslate = { text -> translator.translate(text, prefs.translationTarget) },
                         onSearch = { text -> searchOnWeb(text) },
                         onSearchImage = { text -> searchImageOnWeb(text) },
                         onShareImage = { shareImageSelection() },
@@ -341,8 +351,9 @@ class OverlayService : Service() {
     private fun searchImageOnWeb(text: String) {
         val clean = text.trim()
         if (clean.isEmpty()) return
-        prefs.addHistory("Imágenes", clean)
-        openUrl(imageSearchUrl(clean))
+        val provider = snapshotState.imageProvider
+        prefs.addHistory("Imágenes · ${provider.label}", clean)
+        openUrl(provider.imageSearchUrl(clean))
     }
 
     private fun openUrl(url: String) {

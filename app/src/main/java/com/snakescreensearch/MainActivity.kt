@@ -12,8 +12,11 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -25,6 +28,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SegmentedButton
@@ -37,6 +41,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -45,31 +50,58 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.snakescreensearch.accessibility.SssAccessibilityService
+import com.snakescreensearch.ocr.OcrLanguage
 import com.snakescreensearch.overlay.CapsulePosition
 import com.snakescreensearch.overlay.OverlayService
 import com.snakescreensearch.prefs.HistoryEntry
 import com.snakescreensearch.prefs.SssPreferences
+import com.snakescreensearch.search.ImageProvider
 import com.snakescreensearch.search.SearchProvider
+import com.snakescreensearch.translation.TranslationTarget
 import com.snakescreensearch.ui.theme.SssTheme
+import com.snakescreensearch.ui.theme.ThemeMode
 import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            SssTheme {
+            val context = LocalContext.current
+            val prefs = remember { SssPreferences(context) }
+            var themeMode by remember { mutableStateOf(prefs.themeMode) }
+            val darkTheme = when (themeMode) {
+                ThemeMode.SYSTEM -> isSystemInDarkTheme()
+                ThemeMode.LIGHT -> false
+                ThemeMode.DARK -> true
+            }
+            val view = LocalView.current
+            SideEffect {
+                val controller = WindowCompat.getInsetsController(window, view)
+                controller.isAppearanceLightStatusBars = !darkTheme
+                controller.isAppearanceLightNavigationBars = !darkTheme
+            }
+            SssTheme(darkTheme = darkTheme) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background,
                 ) {
-                    MainScreen()
+                    MainScreen(
+                        prefs = prefs,
+                        themeMode = themeMode,
+                        onThemeModeChange = {
+                            themeMode = it
+                            prefs.themeMode = it
+                        },
+                    )
                 }
             }
         }
@@ -86,9 +118,11 @@ private fun isAccessibilityEnabled(context: Context): Boolean {
 }
 
 @Composable
-private fun MainScreen() {
-    val context = LocalContext.current
-    val prefs = remember { SssPreferences(context) }
+private fun MainScreen(
+    prefs: SssPreferences,
+    themeMode: ThemeMode,
+    onThemeModeChange: (ThemeMode) -> Unit,
+) {
     var onboardingDone by remember { mutableStateOf(prefs.onboardingDone) }
 
     if (!onboardingDone) {
@@ -102,6 +136,8 @@ private fun MainScreen() {
     } else {
         SettingsScreen(
             prefs = prefs,
+            themeMode = themeMode,
+            onThemeModeChange = onThemeModeChange,
             onReplayOnboarding = {
                 prefs.onboardingDone = false
                 onboardingDone = false
@@ -262,10 +298,12 @@ private fun OnboardingScreen(
 
 // -------------------------------------------------------------------- ajustes
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun SettingsScreen(
     prefs: SssPreferences,
+    themeMode: ThemeMode,
+    onThemeModeChange: (ThemeMode) -> Unit,
     onReplayOnboarding: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -274,6 +312,9 @@ private fun SettingsScreen(
     var position by remember { mutableStateOf(prefs.capsulePosition) }
     var holdTimeMs by remember { mutableIntStateOf(prefs.holdTimeMs) }
     var provider by remember { mutableStateOf(prefs.searchProvider) }
+    var imageProvider by remember { mutableStateOf(prefs.imageProvider) }
+    var ocrLanguage by remember { mutableStateOf(prefs.ocrLanguage) }
+    var translationTarget by remember { mutableStateOf(prefs.translationTarget) }
     var hasOverlayPermission by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
     var hasAccessibility by remember { mutableStateOf(isAccessibilityEnabled(context)) }
     var history by remember { mutableStateOf(prefs.historyEntries()) }
@@ -289,6 +330,9 @@ private fun SettingsScreen(
                 position = prefs.capsulePosition
                 holdTimeMs = prefs.holdTimeMs
                 provider = prefs.searchProvider
+                imageProvider = prefs.imageProvider
+                ocrLanguage = prefs.ocrLanguage
+                translationTarget = prefs.translationTarget
                 // Si la cápsula estaba activada (p. ej. tras reiniciar o actualizar la app),
                 // vuelve a arrancar el servicio al abrir SSS.
                 if (prefs.overlayEnabled && hasOverlayPermission && !OverlayService.isRunning) {
@@ -487,7 +531,85 @@ private fun SettingsScreen(
             }
         }
         Text(
-            text = "La búsqueda de imágenes usa DuckDuckGo Images.",
+            text = "También puedes cambiar el proveedor tocando la insignia de la cápsula base.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        // Proveedor de búsqueda de imágenes
+        Text("Proveedor de imágenes", style = MaterialTheme.typography.titleMedium)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ImageProvider.entries.forEach { option ->
+                FilterChip(
+                    selected = imageProvider == option,
+                    onClick = {
+                        imageProvider = option
+                        prefs.imageProvider = option
+                    },
+                    label = { Text(option.label) },
+                )
+            }
+        }
+        Text(
+            text = "La búsqueda de imágenes se abre en el navegador, sin SDK propietario.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        // Idiomas
+        Text("Idiomas", style = MaterialTheme.typography.titleMedium)
+        Text("OCR en el dispositivo", style = MaterialTheme.typography.bodyMedium)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OcrLanguage.entries.forEach { option ->
+                FilterChip(
+                    selected = ocrLanguage == option,
+                    onClick = {
+                        ocrLanguage = option
+                        prefs.ocrLanguage = option
+                        if (OverlayService.isRunning) OverlayService.refresh(context)
+                    },
+                    label = { Text(option.label) },
+                )
+            }
+        }
+        Text(
+            text = "Detección de texto local con Tesseract; se aplica a la próxima captura.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text("Traducir hacia", style = MaterialTheme.typography.bodyMedium)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TranslationTarget.entries.forEach { option ->
+                FilterChip(
+                    selected = translationTarget == option,
+                    onClick = {
+                        translationTarget = option
+                        prefs.translationTarget = option
+                    },
+                    label = { Text(option.label) },
+                )
+            }
+        }
+        Text(
+            text = "Traducción local offline (ES↔EN). «Automático» invierte el sentido según el idioma detectado; " +
+                "«Español» o «Inglés» fijan el idioma de destino.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        // Apariencia de la app
+        Text("Apariencia de la app", style = MaterialTheme.typography.titleMedium)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ThemeMode.entries.forEach { option ->
+                FilterChip(
+                    selected = themeMode == option,
+                    onClick = { onThemeModeChange(option) },
+                    label = { Text(option.label) },
+                )
+            }
+        }
+        Text(
+            text = "El modo captura usa siempre fondo oscuro para no alterar la pantalla.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -539,6 +661,30 @@ private fun SettingsScreen(
                         }
                     }
                 }
+            }
+        }
+
+        // Acerca de
+        Card(
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            ),
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text("Acerca de SSS", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    text = "Versión 0.1.0 · Software libre (MIT)",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Text(
+                    text = "OCR: Tesseract4Android + tessdata_fast (Apache 2.0, 7 idiomas) · " +
+                        "Sin telemetría · Sin servicios de Google",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
 

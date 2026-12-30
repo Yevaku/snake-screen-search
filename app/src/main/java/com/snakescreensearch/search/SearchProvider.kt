@@ -23,8 +23,25 @@ enum class SearchProvider(val label: String, val badge: String) {
     }
 }
 
-/** URL de búsqueda de imágenes (DuckDuckGo Images). */
-fun imageSearchUrl(query: String): String {
-    val q = Uri.encode(query.trim())
-    return "https://duckduckgo.com/?q=$q&iax=images&ia=images"
+/** Proveedores de búsqueda de imágenes (se abren en el navegador, sin SDK propietario). */
+enum class ImageProvider(val label: String, val badge: String) {
+    DUCKDUCKGO("DuckDuckGo", "D"),
+    YANDEX("Yandex", "Y"),
+    BING("Bing", "B");
+
+    fun next(): ImageProvider = entries[(ordinal + 1) % entries.size]
+
+    fun imageSearchUrl(query: String): String {
+        val q = Uri.encode(query.trim())
+        return when (this) {
+            DUCKDUCKGO -> "https://duckduckgo.com/?q=$q&iax=images&ia=images"
+            YANDEX -> "https://yandex.com/images/search?text=$q"
+            BING -> "https://www.bing.com/images/search?q=$q"
+        }
+    }
+
+    companion object {
+        fun fromName(name: String?): ImageProvider =
+            runCatching { valueOf(name ?: "") }.getOrDefault(DUCKDUCKGO)
+    }
 }

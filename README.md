@@ -1,55 +1,81 @@
 # Snake Screen Search (SSS)
 
-**FOSS screen search, translation and text selection alternative to Circle to Search.**
+**Alternativa FOSS a Circle to Search: OCR local, selección de texto, traducción en pantalla, búsqueda de texto e imágenes por lazo (lasso), sin telemetría ni servicios de Google.**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Android](https://img.shields.io/badge/Android-21%2B-green.svg)](https://developer.android.com)
+[![Android](https://img.shields.io/badge/Android-26%2B-green.svg)](https://developer.android.com)
 [![FOSS](https://badges.fossy.co/foSS.svg)](https://github.com/tvktvyk/foSS)
 
-## Vision
+## Características
 
-Snake Screen Search es una alternativa completamente libre y privada a Circle to Search. No hay telemetría, no hay recolección de datos y el uso de internet es opcional (solo para búsquedas explícitas).
+- **Cápsula flotante**: burbuja siempre disponible en las 4 posiciones configurables (derecha, izquierda, arriba, abajo).
+- **Activación por pulsación sostenida** (600 ms por defecto, configurable) o botón Assist. Congela la pantalla al instante y trabaja sobre la captura estática.
+- **OCR 100 % local con Tesseract**: español, inglés, francés, alemán, portugués, italiano y ruso incluidos; palabras con rectángulos exactos y selección estilo navegador. El OCR se precalienta al arrancar el servicio.
+- **Selección por toque**: tocar una palabra la resalta (solo relleno) y muestra una cápsula de selección independiente con **Copiar · Buscar · Traducir**.
+- **Lazo (lasso) libre**:
+  - alrededor de texto → selecciona todas las palabras encerradas;
+  - sobre una zona sin texto → recorte de imagen con **Copiar texto · Buscar imagen · Compartir**.
+- **Traducción en la propia pantalla**: sustituye el texto original por parches del color de fondo (y color de texto) muestreados de la captura. Selección traducida por líneas; botón traducir general en la cápsula base.
+- **Búsqueda**:
+  - Texto: DuckDuckGo y Wikipedia (cambio rápido desde la insignia de la cápsula base).
+  - Imágenes: DuckDuckGo Images, Yandex Images y Bing Images (se abren en el navegador, sin SDK propietario).
+  - Recortes sin texto OCR: se comparten como PNG mediante el selector del sistema.
+- **Ajustes completos**: permisos, posición de cápsula, tiempo de pulsación, proveedores, idiomas de OCR, idioma destino de traducción, tema de la app, historial local (con borrado) y guía de inicio.
+- **Privacidad**: sin telemetría, sin Google Services; el procesamiento (OCR y traducción) es local. Solo se usa internet cuando el usuario pulsa **Buscar** o **Buscar imagen**.
 
-## Características Principales
+## Requisitos
 
-- **Capsula flotante**: Menú configurable en 4 posiciones (izquierda, derecha, arriba, abajo)
-- **Traducción local**: Traduce texto detectado sin enviar datos a internet
-- **Búsqueda de imágenes**: Selecciona áreas con el dedo y busca con proveedores como Yandex, Google Lens
-- **Búsqueda de texto**: Buscar texto seleccionado con proveedores web
-- **Sin permisos obligatorios**: Internet solo cuando el usuario lo solicita
+- Android 8.0 (API 26) o superior. **Android 11+ (API 30)** para captura de pantalla vía Accesibilidad.
+- Permiso de superposición (*Aparecer encima de otras apps*).
+- Servicio de Accesibilidad de SSS (captura de pantalla bajo demanda).
+- JDK 17 y Android SDK para compilar.
 
-## Empezando
-
-### Requisitos
-- Android 5.0 (API 21) o superior
-- Permiso de "Pantalla siempre visible" (para el overlay)
-- Permiso de "Servicio de accesibilidad" (para detección de texto)
-
-### Instalación
+## Compilar e instalar
 
 ```bash
-# Desde fuente
-git clone https://github.com/usuario/snake-screen-search.git
-cd snake-screen-search
-./gradlew installDebug
+export JAVA_HOME="$HOME/.local/opt/jdk17"
+export PATH="$JAVA_HOME/bin:$HOME/Android/Sdk/platform-tools:$PATH"
+./gradlew assembleDebug
+adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-### Primera Apertura
-1. Al abrir la aplicación por primera vez, verás la pantalla de startup
-2. Configura el tiempo de presión para activar SSS
-3. Selecciona la posición de la capsula
-4. Elige tus proveedores de búsqueda preferidos
-5. ¡Listo! Mantén presionada la pantalla para activar SSS
+La descarga de Tesseract4Android requiere acceso a JitPack la primera vez (`settings.gradle.kts`). Para compilaciones posteriores puede usarse `--offline`.
+
+## Uso
+
+1. Abre SSS y sigue la introducción (permisos de superposición y accesibilidad).
+2. Activa la cápsula flotante.
+3. Mantén pulsada la burbuja (o el botón Assist) para congelar la pantalla.
+4. **Toca una palabra** para seleccionarla o **dibuja un lazo**:
+   - lazo sobre texto → selección de varias palabras;
+   - lazo sobre una imagen/zona → recorte para buscar o compartir.
+5. Usa la cápsula de selección (copiar/buscar/traducir/compartir) o la cápsula base (proveedor · barra de búsqueda · traducir todo).
+6. La **X** cierra el modo captura; el engranaje abre los ajustes.
+
+> Nota: algunas apps del sistema (p. ej. Ajustes de Android) ocultan overlays de apps no del sistema; úsalo sobre el launcher, navegador, lectores, etc.
+
+## Arquitectura
+
+- **Kotlin + Jetpack Compose + Material 3** con colores dinámicos (Material You).
+- **OverlayService**: ventana `TYPE_APPLICATION_OVERLAY` para la cápsula y el modo captura; OCR en hilo dedicado.
+- **SssAccessibilityService**: captura de pantalla (`takeScreenshot`, API 30+) y lectura de nodos como respaldo mientras termina el OCR.
+- **OcrEngine**: Tesseract4Android (Apache 2.0) con `tessdata_fast` en `assets/tessdata` (`spa`, `eng`, `fra`, `deu`, `por`, `ita`, `rus`), PSM sparse text y filtro de confianza.
+- **LocalTranslator**: traducción offline ES↔EN mediante diccionario integrado y detección de idioma; punto de extensión para un modelo neuronal libre (p. ej. Marian/ONNX).
+- **SssPreferences**: SharedPreferences para configuración e historial local (máx. 30 entradas, nunca sale del dispositivo).
+
+## Limitaciones conocidas
+
+- La traducción local es un diccionario ES↔EN (funcional y offline, pero no es traducción neuronal); se puede ampliar o sustituir por un modelo local.
+- El OCR incluido cubre siete idiomas; se pueden añadir más `*.traineddata` en `assets/tessdata` y registrarlos en `OcrLanguage`.
+- La búsqueda de imágenes usa el texto OCR de la zona como consulta en el proveedor de imágenes elegido (no hay subida reversa de imágenes ni servicios propietarios).
+- En Android < 11 no está disponible la captura de pantalla de Accesibilidad.
+- Las apps que ocultan overlays de terceros no muestran la cápsula.
 
 ## Roadmap
 
-Consulta [PROJECT_ROADMAP.md](PROJECT_ROADMAP.md) para el plan de desarrollo detallado.
+Consulta [PROJECT_ROADMAP.md](PROJECT_ROADMAP.md) y [TECHNICAL_SPEC.md](TECHNICAL_SPEC.md).
 
 ## Licencia
 
-Este proyecto está licenciado bajo la Licencia MIT - ver el archivo [LICENSE](LICENSE) para detalles.
-
-## Contacto
-
-- Repositorio: [GitHub](https://github.com/usuario/snake-screen-search)
-- Issues: [Bug reports](https://github.com/usuario/snake-screen-search/issues)
+Este proyecto está licenciado bajo la Licencia MIT - ver [LICENSE](LICENSE).
+Tesseract4Android y los modelos `tessdata_fast` se distribuyen bajo Apache 2.0.
