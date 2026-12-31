@@ -12,18 +12,27 @@ import java.util.Locale
  */
 class LocalTranslator {
 
-    fun translate(text: String, target: TranslationTarget = TranslationTarget.AUTO): String {
+    fun translate(text: String, target: TranslationTarget = TranslationTarget.AUTO): String =
+        translate(text, source = null, target = target)
+
+    fun translate(
+        text: String,
+        source: TranslationSource,
+        target: TranslationTarget,
+    ): String = translate(text, source.code, target)
+
+    fun translate(text: String, source: String?, target: TranslationTarget): String {
         val input = text.trim()
         if (input.isEmpty()) return ""
         if (input.none { it.isLetter() }) return input
 
-        val source = detectLanguage(input)
+        val sourceCode = source ?: detectLanguage(input)
         val dest = when (target) {
-            TranslationTarget.AUTO -> if (source == "es") "en" else "es"
+            TranslationTarget.AUTO -> if (sourceCode == "es") "en" else "es"
             TranslationTarget.SPANISH -> "es"
             TranslationTarget.ENGLISH -> "en"
         }
-        if (source == dest) return input
+        if (sourceCode == dest) return input
 
         val phrases = if (dest == "es") EN_ES_PHRASES else ES_EN_PHRASES
         phrases[input.lowercase(Locale.ROOT)]?.let { return matchCase(input, it) }

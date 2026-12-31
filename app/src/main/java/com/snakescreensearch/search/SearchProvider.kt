@@ -5,7 +5,10 @@ import android.net.Uri
 /** Proveedores de búsqueda de texto soportados (sin perfilado, sin telemetría). */
 enum class SearchProvider(val label: String, val badge: String) {
     DUCKDUCKGO("DuckDuckGo", "D"),
-    WIKIPEDIA("Wikipedia", "W");
+    WIKIPEDIA("Wikipedia", "W"),
+    BING("Bing", "B"),
+    BRAVE("Brave", "Br"),
+    MOJEEK("Mojeek", "M");
 
     fun next(): SearchProvider = entries[(ordinal + 1) % entries.size]
 
@@ -14,6 +17,9 @@ enum class SearchProvider(val label: String, val badge: String) {
         return when (this) {
             DUCKDUCKGO -> "https://duckduckgo.com/?q=$q"
             WIKIPEDIA -> "https://es.wikipedia.org/w/index.php?search=$q"
+            BING -> "https://www.bing.com/search?q=$q"
+            BRAVE -> "https://search.brave.com/search?q=$q"
+            MOJEEK -> "https://www.mojeek.com/search?q=$q"
         }
     }
 
@@ -24,10 +30,16 @@ enum class SearchProvider(val label: String, val badge: String) {
 }
 
 /** Proveedores de búsqueda de imágenes (resultados en la cápsula y navegador, sin SDK propietario). */
-enum class ImageProvider(val label: String, val badge: String) {
+enum class ImageProvider(
+    val label: String,
+    val badge: String,
+    val supportsImageUpload: Boolean = false,
+) {
     DUCKDUCKGO("DuckDuckGo", "D"),
-    YANDEX("Yandex", "Y"),
-    BING("Bing", "B");
+    BING("Bing", "B"),
+    YANDEX("Yandex", "Y", supportsImageUpload = true),
+    OPENVERSE("Openverse", "O"),
+    WIKIMEDIA("Wikimedia", "W");
 
     fun next(): ImageProvider = entries[(ordinal + 1) % entries.size]
 
@@ -37,6 +49,8 @@ enum class ImageProvider(val label: String, val badge: String) {
             DUCKDUCKGO -> "https://duckduckgo.com/?q=$q&iax=images&ia=images"
             YANDEX -> "https://yandex.com/images/search?text=$q"
             BING -> "https://www.bing.com/images/search?q=$q"
+            OPENVERSE -> "https://openverse.org/search/image?q=$q"
+            WIKIMEDIA -> "https://commons.wikimedia.org/w/index.php?search=$q"
         }
     }
 

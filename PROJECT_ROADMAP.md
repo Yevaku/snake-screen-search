@@ -33,6 +33,16 @@
 - [x] Integración con al menos un proveedor de imágenes
 - [x] Selección de área para búsqueda de imágenes
 
+### Precisión de OCR, selección, traducción y búsqueda (fase 2)
+- [x] OCR con `tessdata_best` (es/en), preprocesado de tema oscuro, escala y filtros de confianza
+- [x] Selección de texto estilo Android con resaltado y asas arrastrables
+- [x] Recuadro de imagen redimensionable con 4 asas y búsqueda por recorte (Yandex)
+- [x] Traducción in situ asíncrona con ajuste de tamaño/posición y modo idiomas origen → destino en la cápsula
+- [x] Selector vertical de proveedores en cápsula; 5 proveedores de texto y 5 de imagen; cambio automático a imagen
+- [x] Panel grande de resultados con pestañas Todo / Imágenes / Web
+- [x] Activación manteniendo pulsada la barra de gestos; cápsula por defecto abajo; orientación bloqueada en captura
+- [x] Animaciones expresivas de apertura/cierre y limpieza de textos innecesarios
+
 ### Interfaz Expressive y activación por asistente (fase 2)
 - [x] Interfaz vertical basada en tarjetas con ajustes organizados por categorías (Activación, Búsqueda, Idiomas, Apariencia, Historial, Acerca de)
 - [x] Onboarding de 5 pasos con ilustraciones demostrativas, botones Atrás/Siguiente fijos abajo y animaciones Material Expressive

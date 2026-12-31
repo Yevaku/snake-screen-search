@@ -306,7 +306,7 @@ fun OnboardingScreen(
                     }
                 }
                 Text(
-                    text = "Sin telemetría · Tus datos no salen del dispositivo",
+                    text = "Sin telemetría · 100 % local",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
@@ -351,9 +351,7 @@ private fun OnboardingStepPage(
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        text = "SSS congela la pantalla cuando tú lo pides, detecta el texto " +
-                            "con OCR local y te deja buscar, traducir o copiar al instante. " +
-                            "Todo ocurre en tu dispositivo.",
+                        text = "Congela la pantalla y busca, traduce o copia texto con OCR local.",
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -375,11 +373,9 @@ private fun OnboardingStepPage(
                     )
                     Text(
                         text = if (overlayOk) {
-                            "Permiso concedido. La cápsula ya puede aparecer en el borde " +
-                                "de la pantalla que elijas."
+                            "Permiso concedido."
                         } else {
-                            "Activa el permiso de superposición para mostrar la cápsula " +
-                                "flotante y el modo captura sobre otras apps."
+                            "Activa la superposición para mostrar la cápsula."
                         },
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -411,11 +407,9 @@ private fun OnboardingStepPage(
                     )
                     Text(
                         text = if (accessibilityOk) {
-                            "Servicio de accesibilidad activo. SSS solo lo usa cuando tú " +
-                                "activas la captura; el OCR se ejecuta localmente con Tesseract."
+                            "Accesibilidad activa."
                         } else {
-                            "Activa «Lectura de pantalla de SSS» en Accesibilidad para " +
-                                "congelar la pantalla y reconocer el texto."
+                            "Activa «Lectura de pantalla de SSS» en Accesibilidad."
                         },
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -450,9 +444,7 @@ private fun OnboardingStepPage(
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        text = "Elige SSS como app de asistente digital y usa la pulsación " +
-                            "larga del botón de inicio o el gesto de asistente. También " +
-                            "puedes mantener pulsada la cápsula o el botón Assist.",
+                        text = "Actívalo con la pulsación larga de Inicio o el gesto de asistente.",
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -474,8 +466,9 @@ private fun OnboardingStepPage(
                         }
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        AssistHintRow(Icons.Rounded.Home, "Botón de inicio", "Mantén pulsado Inicio con navegación por botones")
-                        AssistHintRow(Icons.Rounded.Gesture, "Gesto de asistente", "Desliza desde la esquina inferior con navegación por gestos")
+                        AssistHintRow(Icons.Rounded.Home, "Botón de inicio", "Mantén pulsado Inicio")
+                        AssistHintRow(Icons.Rounded.Gesture, "Gesto de asistente", "Desliza desde la esquina inferior")
+                        AssistHintRow(Icons.Rounded.Gesture, "Barra de gestos", "Mantén pulsada la barra")
                     }
                 }
 
@@ -486,9 +479,7 @@ private fun OnboardingStepPage(
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        text = "La cápsula aparecerá en el borde que elijas. Mantenla pulsada " +
-                            "para congelar la pantalla, toca una palabra o dibuja un lazo " +
-                            "sobre texto o una imagen.",
+                        text = "Mantenla pulsada o usa Inicio / gestos para congelar la pantalla.",
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -497,12 +488,6 @@ private fun OnboardingStepPage(
                         ChecklistRow(Icons.Rounded.DocumentScanner, "Captura y OCR", accessibilityOk)
                         ChecklistRow(Icons.Rounded.Assistant, "Inicio / gestos (opcional)", assistantOk)
                     }
-                    Text(
-                        text = "Puedes cambiar todos los ajustes después desde Ajustes, " +
-                            "organizados por categorías.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                 }
             }
         }

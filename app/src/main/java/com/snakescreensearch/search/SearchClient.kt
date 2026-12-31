@@ -1,5 +1,6 @@
 package com.snakescreensearch.search
 
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.compose.ui.graphics.ImageBitmap
@@ -49,17 +50,30 @@ object SearchClient {
             when (provider) {
                 SearchProvider.WIKIPEDIA -> searchWikipedia(query)
                 SearchProvider.DUCKDUCKGO -> searchDuckDuckGo(query)
+                SearchProvider.BING -> searchBing(query)
+                SearchProvider.BRAVE -> searchBrave(query)
+                SearchProvider.MOJEEK -> searchMojeek(query)
             }
         }
 
-    suspend fun searchImages(provider: ImageProvider, query: String): List<ImageResultItem> =
-        withContext(Dispatchers.IO) {
-            when (provider) {
-                ImageProvider.DUCKDUCKGO -> searchDuckDuckGoImages(query)
-                ImageProvider.BING -> searchBingImages(query)
-                ImageProvider.YANDEX -> searchYandexImages(query)
-            }
+    suspend fun searchImages(
+        provider: ImageProvider,
+        query: String,
+        crop: Bitmap? = null,
+    ): List<ImageResultItem> = withContext(Dispatchers.IO) {
+        if (provider == ImageProvider.YANDEX && crop != null) {
+            val reverse = runCatching { searchYandexByImage(crop) }.getOrNull()
+            if (!reverse.isNullOrEmpty()) return@withContext reverse
         }
+        if (query.isBlank()) return@withContext emptyList()
+        when (provider) {
+            ImageProvider.DUCKDUCKGO -> searchDuckDuckGoImages(query)
+            ImageProvider.BING -> searchBingImages(query)
+            ImageProvider.YANDEX -> searchYandexImages(query)
+            ImageProvider.OPENVERSE -> searchOpenverseImages(query)
+            ImageProvider.WIKIMEDIA -> searchWikimediaImages(query)
+        }
+    }
 
     suspend fun loadThumbnail(url: String): ImageBitmap? = withContext(Dispatchers.IO) {
         runCatching {
@@ -80,8 +94,10 @@ object SearchClient {
     // ------------------------------------------------------------ texto
 
     private fun searchWikipedia(query: String): List<SearchResultItem> {
-        val url = "https://es.wikipedia.org/w/api.php?action=query&list=search" +
-            "&srsearch=${Uri.encode(query)}&format=json&utf8=1&srlimit=4"
+        val lang = if (Locale.getDefault().language == "en") "en" else "es"
+        val base = "https://$lang.wikipedia.org"
+        val url = "$base/w/api.php?action=query&list=search" +
+            "&srsearch=${Uri.encode(query)}&format=json&utf8=1&srlimit=8"
         val root = JSONObject(fetchText(url, userAgent = WIKI_USER_AGENT))
         val search = root.optJSONObject("query")?.optJSONArray("search") ?: return emptyList()
         val out = ArrayList<SearchResultItem>()
@@ -90,10 +106,91 @@ object SearchClient {
             val title = item.optString("title").trim()
             if (title.isEmpty()) continue
             val snippet = stripHtml(item.optString("snippet"))
-            val pageUrl = "https://es.wikipedia.org/wiki/" + Uri.encode(title.replace(' ', '_'))
+            val pageUrl = "$base/wiki/" + Uri.encode(title.replace(' ', '_'))
             out.add(SearchResultItem(title, snippet, pageUrl))
         }
         return out
+    }
+
+    private fun searchBing(query: String): List<SearchResultItem> {
+        val html = fetchText("https://www.bing.com/search?q=${Uri.encode(query)}")
+        val blockRegex = Regex(
+            "<li class=\"b_algo\"[^>]*>(.*?)</li>",
+            setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
+        )
+        val linkRegex = Regex(
+            "<h2[^>]*>\\s*<a[^>]+href=\"([^\"]+)\"[^>]*>(.*?)</a>",
+            setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
+        )
+        val snippetRegex = Regex(
+            "<p[^>]*>(.*?)</p>",
+            setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
+        )
+        val out = ArrayList<SearchResultItem>()
+        for (block in blockRegex.findAll(html)) {
+            val body = block.groupValues[1]
+            val link = linkRegex.find(body) ?: continue
+            val url = decodeHtmlEntities(link.groupValues[1]).trim()
+            val title = stripHtml(link.groupValues[2])
+            if (!url.startsWith("http") || title.isEmpty()) continue
+            val snippet = stripHtml(snippetRegex.find(body)?.groupValues?.getOrNull(1).orEmpty())
+            out.add(SearchResultItem(title, snippet, url))
+            if (out.size >= 8) break
+        }
+        return out.distinctBy { it.url }
+    }
+
+    private fun searchBrave(query: String): List<SearchResultItem> {
+        val html = runCatching {
+            fetchText("https://search.brave.com/search?q=${Uri.encode(query)}&source=web")
+        }.getOrNull() ?: return emptyList()
+        if (html.trimStart().startsWith("{")) return emptyList()
+        val linkRegex = Regex(
+            "<a[^>]+href=\"(https?://[^\"]+)\"[^>]*>(.*?)</a>",
+            setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
+        )
+        val out = ArrayList<SearchResultItem>()
+        val seen = HashSet<String>()
+        for (match in linkRegex.findAll(html)) {
+            val url = decodeHtmlEntities(match.groupValues[1]).trim()
+            if (url.contains("brave.com") || url.contains("search.brave")) continue
+            val title = stripHtml(match.groupValues[2])
+            if (title.length < 8 || !seen.add(url)) continue
+            out.add(SearchResultItem(title.take(120), "", url))
+            if (out.size >= 8) break
+        }
+        return out
+    }
+
+    private fun searchMojeek(query: String): List<SearchResultItem> {
+        val html = runCatching {
+            fetchText("https://www.mojeek.com/search?q=${Uri.encode(query)}")
+        }.getOrNull() ?: return emptyList()
+        if (html.contains("403 - Forbidden")) return emptyList()
+        val blockRegex = Regex(
+            "<li[^>]*class=\"[^\"]*result[^\"]*\"[^>]*>(.*?)</li>",
+            setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
+        )
+        val linkRegex = Regex(
+            "<a[^>]+href=\"(https?://[^\"]+)\"[^>]*>(.*?)</a>",
+            setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
+        )
+        val snippetRegex = Regex(
+            "<p[^>]*>(.*?)</p>",
+            setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
+        )
+        val out = ArrayList<SearchResultItem>()
+        for (block in blockRegex.findAll(html)) {
+            val body = block.groupValues[1]
+            val link = linkRegex.find(body) ?: continue
+            val url = decodeHtmlEntities(link.groupValues[1]).trim()
+            val title = stripHtml(link.groupValues[2])
+            if (!url.startsWith("http") || title.isEmpty()) continue
+            val snippet = stripHtml(snippetRegex.find(body)?.groupValues?.getOrNull(1).orEmpty())
+            out.add(SearchResultItem(title, snippet, url))
+            if (out.size >= 8) break
+        }
+        return out.distinctBy { it.url }
     }
 
     private fun searchDuckDuckGo(query: String): List<SearchResultItem> {
@@ -102,9 +199,9 @@ object SearchClient {
         }.getOrNull()
         if (html != null) {
             val parsed = parseDuckDuckGoHtml(html)
-            if (parsed.isNotEmpty()) return parsed.take(4)
+            if (parsed.isNotEmpty()) return parsed.take(8)
         }
-        return searchDuckDuckGoInstant(query).take(4)
+        return searchDuckDuckGoInstant(query).take(8)
     }
 
     private fun parseDuckDuckGoHtml(html: String): List<SearchResultItem> {
@@ -211,7 +308,7 @@ object SearchClient {
             val title = stripHtml(item.optString("title")).ifBlank { query }
             if (thumb.isEmpty() || page.isEmpty()) continue
             out.add(ImageResultItem(title, thumb, image, page, hostOf(page)))
-            if (out.size >= 8) break
+            if (out.size >= 24) break
         }
         return out
     }
@@ -233,13 +330,148 @@ object SearchClient {
             val title = stripHtml(item.optString("t")).ifBlank { query }
             if (thumb.isEmpty() || page.isEmpty() || !seen.add(page)) continue
             out.add(ImageResultItem(title, thumb, image, page, hostOf(page)))
-            if (out.size >= 8) break
+            if (out.size >= 24) break
         }
         return out
     }
 
+    private fun searchOpenverseImages(query: String): List<ImageResultItem> {
+        val url = "https://api.openverse.org/v1/images/?q=${Uri.encode(query)}" +
+            "&page_size=24&mature=false"
+        val root = runCatching {
+            JSONObject(fetchText(url, userAgent = WIKI_USER_AGENT))
+        }.getOrNull() ?: return emptyList()
+        val results = root.optJSONArray("results") ?: return emptyList()
+        val out = ArrayList<ImageResultItem>()
+        for (i in 0 until results.length()) {
+            val item = results.optJSONObject(i) ?: continue
+            val thumb = item.optString("thumbnail").ifBlank { item.optString("url") }
+            val image = item.optString("url").ifBlank { thumb }
+            val page = item.optString("foreign_landing_url").trim()
+            val title = item.optString("title").ifBlank { query }
+            if (thumb.isEmpty() || page.isEmpty()) continue
+            val source = item.optString("source").ifBlank { item.optString("provider") }
+            out.add(ImageResultItem(title, thumb, image, page, source))
+            if (out.size >= 24) break
+        }
+        return out
+    }
+
+    private fun searchWikimediaImages(query: String): List<ImageResultItem> {
+        val url = "https://commons.wikimedia.org/w/api.php?action=query" +
+            "&generator=search&gsrsearch=${Uri.encode(query)}&gsrnamespace=6&gsrlimit=24" +
+            "&prop=imageinfo&iiprop=url&iiurlwidth=480&format=json"
+        val root = runCatching {
+            JSONObject(fetchText(url, userAgent = WIKI_USER_AGENT))
+        }.getOrNull() ?: return emptyList()
+        val pages = root.optJSONObject("query")?.optJSONObject("pages") ?: return emptyList()
+        val out = ArrayList<ImageResultItem>()
+        val keys = pages.keys()
+        val ordered = ArrayList<JSONObject>()
+        while (keys.hasNext()) {
+            pages.optJSONObject(keys.next())?.let { ordered.add(it) }
+        }
+        ordered.sortBy { it.optInt("index", Int.MAX_VALUE) }
+        for (page in ordered) {
+            val info = page.optJSONArray("imageinfo")?.optJSONObject(0) ?: continue
+            val thumb = info.optString("thumburl").ifBlank { info.optString("url") }
+            val image = info.optString("url").ifBlank { thumb }
+            val pageUrl = info.optString("descriptionurl").trim()
+            val title = page.optString("title").removePrefix("File:").ifBlank { query }
+            if (thumb.isEmpty() || pageUrl.isEmpty()) continue
+            out.add(ImageResultItem(title, thumb, image, pageUrl, "Wikimedia Commons"))
+            if (out.size >= 24) break
+        }
+        return out
+    }
+
+    // --------------------------------------------------- búsqueda por imagen
+
+    private fun searchYandexByImage(bitmap: Bitmap): List<ImageResultItem> {
+        val scaled = scaleForUpload(bitmap, 1200)
+        val bytes = ByteArrayOutputStream().use { out ->
+            scaled.compress(Bitmap.CompressFormat.JPEG, 88, out)
+            out.toByteArray()
+        }
+        if (scaled !== bitmap) scaled.recycle()
+        if (bytes.isEmpty()) return emptyList()
+        val boundary = "----SssBoundary" + System.nanoTime()
+        val uploadUrl = "https://yandex.com/images/search?rpt=imageview&format=json" +
+            "&request=%7B%22blocks%22%3A%5B%7B%22block%22%3A%22b-page_type_search-by-image__link%22%7D%5D%7D"
+        val response = postMultipart(
+            url = uploadUrl,
+            fieldName = "upfile",
+            fileName = "blob",
+            contentType = "image/jpeg",
+            data = bytes,
+            boundary = boundary,
+            referer = "https://yandex.com/images/",
+        )
+        val root = JSONObject(response)
+        val block = root.optJSONArray("blocks")?.optJSONObject(0)
+        val params = block?.optJSONObject("params")
+        val cbirId = params?.optString("cbirId").orEmpty().trim()
+        if (cbirId.isEmpty()) return emptyList()
+        val resultUrl = "https://yandex.com/images/search?rpt=imageview" +
+            "&cbir_id=${Uri.encode(cbirId)}&cbir_page=similar"
+        val html = fetchText(resultUrl, referer = "https://yandex.com/images/")
+        return parseYandexHtml(html, "")
+    }
+
+    private fun scaleForUpload(source: Bitmap, maxSide: Int): Bitmap {
+        val w = source.width
+        val h = source.height
+        val maxDim = maxOf(w, h)
+        if (maxDim <= maxSide) return source
+        val ratio = maxSide.toFloat() / maxDim
+        val nw = (w * ratio).toInt().coerceAtLeast(1)
+        val nh = (h * ratio).toInt().coerceAtLeast(1)
+        return Bitmap.createScaledBitmap(source, nw, nh, true)
+    }
+
+    private fun postMultipart(
+        url: String,
+        fieldName: String,
+        fileName: String,
+        contentType: String,
+        data: ByteArray,
+        boundary: String,
+        referer: String? = null,
+    ): String {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = 9000
+            readTimeout = 15000
+            instanceFollowRedirects = true
+            setRequestProperty("User-Agent", USER_AGENT)
+            setRequestProperty("Accept-Language", Locale.getDefault().toLanguageTag())
+            if (referer != null) setRequestProperty("Referer", referer)
+            setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+        }
+        try {
+            conn.outputStream.use { out ->
+                val head = "--$boundary\r\n" +
+                    "Content-Disposition: form-data; name=\"$fieldName\"; filename=\"$fileName\"\r\n" +
+                    "Content-Type: $contentType\r\n\r\n"
+                out.write(head.toByteArray(Charsets.UTF_8))
+                out.write(data)
+                out.write("\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8))
+            }
+            val code = conn.responseCode
+            if (code !in 200..299) throw IOException("HTTP $code")
+            return conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     private fun searchYandexImages(query: String): List<ImageResultItem> {
         val html = fetchText("https://yandex.com/images/search?text=${Uri.encode(query)}")
+        return parseYandexHtml(html, query)
+    }
+
+    private fun parseYandexHtml(html: String, query: String): List<ImageResultItem> {
         val stateRegex = Regex("data-state=\"([^\"]*)\"")
         for (match in stateRegex.findAll(html)) {
             val decoded = decodeHtmlEntities(match.groupValues[1])
@@ -272,9 +504,9 @@ object SearchClient {
                 val source = snippet?.optString("domain").orEmpty().trim()
                     .ifBlank { hostOf(page) }
                 out.add(ImageResultItem(title, thumb, image, page, source))
-                if (out.size >= 8) break
+                if (out.size >= 24) break
             }
-            return out
+            if (out.isNotEmpty()) return out
         }
         return emptyList()
     }

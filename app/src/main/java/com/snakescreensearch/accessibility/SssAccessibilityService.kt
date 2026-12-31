@@ -9,6 +9,11 @@ import android.view.Display
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.content.Context
+import android.graphics.PixelFormat
+import android.view.Gravity
+import android.view.WindowManager
+import com.snakescreensearch.overlay.GestureBarTouchView
 import com.snakescreensearch.overlay.OverlayService
 import com.snakescreensearch.prefs.SssPreferences
 
@@ -24,9 +29,44 @@ class SssAccessibilityService : AccessibilityService() {
 
     private var assistDownAt = 0L
 
+    private var gestureBar: GestureBarTouchView? = null
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        addGestureBar()
+    }
+
+    private fun addGestureBar() {
+        if (gestureBar != null) return
+        val navMode = runCatching {
+            android.provider.Settings.Secure.getInt(contentResolver, "navigation_mode", 0)
+        }.getOrDefault(0)
+        if (navMode != 2) return
+        val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        val density = resources.displayMetrics.density
+        val navId = resources.getIdentifier("navigation_bar_height", "dimen", "android")
+        val navH = if (navId > 0) resources.getDimensionPixelSize(navId) else (24 * density).toInt()
+        val params = WindowManager.LayoutParams(
+            (176 * density).toInt(),
+            navH + (4 * density).toInt(),
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+        }
+        val view = GestureBarTouchView(
+            context = this,
+            holdTimeMs = { SssPreferences(this).holdTimeMs },
+            onLongPress = { OverlayService.requestSnapshot(this) },
+            onHome = { performGlobalAction(GLOBAL_ACTION_HOME) },
+            onRecents = { performGlobalAction(GLOBAL_ACTION_RECENTS) },
+        )
+        gestureBar = view
+        runCatching { wm.addView(view, params) }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
@@ -39,6 +79,13 @@ class SssAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        gestureBar?.release()
+        gestureBar?.let { view ->
+            runCatching {
+                (getSystemService(Context.WINDOW_SERVICE) as WindowManager).removeViewImmediate(view)
+            }
+        }
+        gestureBar = null
         if (instance === this) instance = null
         super.onDestroy()
     }
@@ -100,10 +147,13 @@ class SssAccessibilityService : AccessibilityService() {
         val text = node.text?.toString()?.trim().orEmpty()
         val desc = node.contentDescription?.toString()?.trim().orEmpty()
         val label = text.ifEmpty { desc }
-        if (label.isNotEmpty()) {
+        if (label.isNotEmpty() && label.length <= 180) {
             val bounds = Rect()
             node.getBoundsInScreen(bounds)
-            if (!bounds.isEmpty && bounds.width() > 2 && bounds.height() > 2) {
+            val maxHeight = resources.displayMetrics.density * 96f
+            if (!bounds.isEmpty && bounds.width() > 2 && bounds.height() > 2 &&
+                bounds.height() <= maxHeight
+            ) {
                 val key = "$label@${bounds.left},${bounds.top},${bounds.right},${bounds.bottom}"
                 if (seen.add(key)) {
                     out += ScreenNode(text = label, bounds = bounds)

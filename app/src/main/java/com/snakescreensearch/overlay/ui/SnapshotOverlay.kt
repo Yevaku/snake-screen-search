@@ -1,10 +1,15 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class)
+
 package com.snakescreensearch.overlay.ui
 
+import android.graphics.Bitmap
 import android.graphics.Rect
 import android.widget.Toast
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -16,19 +21,20 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -39,6 +45,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -47,11 +54,14 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.HourglassTop
-import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.ImageSearch
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
@@ -59,7 +69,6 @@ import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FloatingToolbarDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.HorizontalFloatingToolbar
@@ -77,6 +86,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -97,52 +107,105 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.snakescreensearch.ocr.OcrLanguage
 import com.snakescreensearch.overlay.CapsulePosition
+import com.snakescreensearch.overlay.ImageSelection
+import com.snakescreensearch.overlay.ResizeHandle
 import com.snakescreensearch.overlay.SnapshotState
+import com.snakescreensearch.overlay.TextSelection
+import com.snakescreensearch.overlay.TranslationPatch
 import com.snakescreensearch.search.ImageProvider
 import com.snakescreensearch.search.ImageResultItem
 import com.snakescreensearch.search.SearchClient
 import com.snakescreensearch.search.SearchProvider
 import com.snakescreensearch.search.SearchResultItem
+import com.snakescreensearch.translation.LocalTranslator
+import com.snakescreensearch.translation.TranslationSource
 import com.snakescreensearch.translation.TranslationTarget
 import com.snakescreensearch.ui.theme.rememberReducedMotion
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlin.math.max
-import kotlin.math.min
-import kotlin.math.sqrt
+import kotlin.math.roundToInt
 
-/**
- * Modo captura de SSS, inspirado en Circle to Search.
- */
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+private enum class SearchMode { TEXT, IMAGE }
+
+private enum class ResultTab(val label: String) {
+    ALL("Todo"),
+    IMAGES("Imágenes"),
+    WEB("Web"),
+}
+
+private sealed interface SearchRequest {
+    val query: String
+    data class Text(override val query: String, val provider: SearchProvider) : SearchRequest
+    data class Image(
+        override val query: String,
+        val provider: ImageProvider,
+        val crop: Bitmap? = null,
+    ) : SearchRequest
+}
+
+private data class SearchResultsUi(
+    val request: SearchRequest,
+    val loading: Boolean,
+    val textResults: List<SearchResultItem> = emptyList(),
+    val imageResults: List<ImageResultItem> = emptyList(),
+    val error: String? = null,
+)
+
+private data class RenderedPatch(
+    val patch: TranslationPatch,
+    val layout: TextLayoutResult,
+    val topLeft: Offset,
+)
+
+private sealed interface PointerMode {
+    data class Lasso(val start: Offset) : PointerMode
+    data class DragStartHandle(val start: Offset) : PointerMode
+    data class DragEndHandle(val start: Offset) : PointerMode
+    data class ResizeImage(val handle: ResizeHandle, val start: Offset) : PointerMode
+}
+
 @Composable
 fun SnapshotOverlay(
     snapshot: SnapshotState,
     position: CapsulePosition,
     onClose: () -> Unit,
     onCopy: (String) -> Unit,
-    onTranslate: (String) -> String,
-    onOpenTextSearch: (String) -> Unit,
-    onOpenImageSearch: (String) -> Unit,
+    onTranslate: suspend (String, TranslationSource, TranslationTarget) -> String,
+    onOpenTextSearch: (String, SearchProvider) -> Unit,
+    onOpenImageSearch: (String, ImageProvider) -> Unit,
     onOpenResultUrl: (String) -> Unit,
     onRecordHistory: (String, String) -> Unit,
     onShareImage: () -> Unit,
-    onCycleProvider: () -> Unit,
+    onTextProviderChange: (SearchProvider) -> Unit,
+    onImageProviderChange: (ImageProvider) -> Unit,
     onOcrLanguageChange: (OcrLanguage) -> Unit,
+    onTranslationSourceChange: (TranslationSource) -> Unit,
     onTranslationTargetChange: (TranslationTarget) -> Unit,
     onOpenSettings: () -> Unit,
 ) {
@@ -151,14 +214,19 @@ fun SnapshotOverlay(
     val focusManager = LocalFocusManager.current
     val textMeasurer = rememberTextMeasurer()
     val reducedMotion = rememberReducedMotion()
-    var query by remember { mutableStateOf("") }
+    val translator = remember { LocalTranslator() }
+    val scope = rememberCoroutineScope()
 
-    // Búsqueda en la cápsula expandida: la red solo se consulta al pulsar Buscar.
+    var query by remember { mutableStateOf("") }
+    var translationLoading by remember { mutableStateOf(false) }
+    var translationToken by remember { mutableIntStateOf(0) }
+    var translationJob by remember { mutableStateOf<Job?>(null) }
+    var searchMode by remember { mutableStateOf(SearchMode.TEXT) }
     var activeRequest by remember { mutableStateOf<SearchRequest?>(null) }
     var searchNonce by remember { mutableIntStateOf(0) }
     var results by remember { mutableStateOf<SearchResultsUi?>(null) }
     var resultsVisible by remember { mutableStateOf(false) }
-    var panelHeightPx by remember { mutableIntStateOf(0) }
+    var selectedTab by remember { mutableStateOf(ResultTab.ALL) }
 
     fun hideResults() {
         activeRequest = null
@@ -167,44 +235,67 @@ fun SnapshotOverlay(
 
     fun startSearch(request: SearchRequest) {
         val clean = request.query.trim()
-        if (clean.isEmpty()) return
         val normalized = when (request) {
-            is SearchRequest.Text -> request.copy(query = clean)
-            is SearchRequest.Image -> request.copy(query = clean)
+            is SearchRequest.Text -> {
+                if (clean.isEmpty()) return
+                request.copy(query = clean)
+            }
+            is SearchRequest.Image -> {
+                if (clean.isEmpty() && (request.crop == null || !request.provider.supportsImageUpload)) return
+                request.copy(query = clean)
+            }
         }
+        searchMode = if (normalized is SearchRequest.Image) SearchMode.IMAGE else SearchMode.TEXT
         val historyType = when (normalized) {
             is SearchRequest.Text -> normalized.provider.label
             is SearchRequest.Image -> "Imágenes · ${normalized.provider.label}"
         }
-        onRecordHistory(historyType, clean)
+        onRecordHistory(historyType, normalized.query.ifBlank { "imagen" })
         activeRequest = normalized
         searchNonce += 1
+        selectedTab = ResultTab.ALL
         results = SearchResultsUi(normalized, loading = true)
         resultsVisible = true
     }
 
     LaunchedEffect(activeRequest, searchNonce) {
         val req = activeRequest ?: return@LaunchedEffect
-        val ui = try {
-            when (req) {
-                is SearchRequest.Text -> SearchResultsUi(
-                    request = req,
-                    loading = false,
-                    textResults = SearchClient.searchText(req.provider, req.query),
-                )
-                is SearchRequest.Image -> SearchResultsUi(
-                    request = req,
-                    loading = false,
-                    imageResults = SearchClient.searchImages(req.provider, req.query),
-                )
+        val queryText = req.query
+        val textProvider = if (req is SearchRequest.Text) req.provider else snapshot.provider
+        val imageProvider = if (req is SearchRequest.Image) req.provider else snapshot.imageProvider
+        val crop = (req as? SearchRequest.Image)?.crop
+        val ui = coroutineScope {
+            val textDeferred = async {
+                if (queryText.isBlank()) emptyList() else try {
+                    SearchClient.searchText(textProvider, queryText)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    emptyList()
+                }
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
+            val imageDeferred = async {
+                try {
+                    SearchClient.searchImages(imageProvider, queryText, crop)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    emptyList()
+                }
+            }
+            val textResults = textDeferred.await()
+            val imageResults = imageDeferred.await()
+            val error = if (textResults.isEmpty() && imageResults.isEmpty()) {
+                "No se pudieron cargar los resultados."
+            } else {
+                null
+            }
             SearchResultsUi(
                 request = req,
                 loading = false,
-                error = "No se pudieron cargar los resultados. Comprueba tu conexión.",
+                textResults = textResults,
+                imageResults = imageResults,
+                error = error,
             )
         }
         if (activeRequest == req) results = ui
@@ -212,21 +303,15 @@ fun SnapshotOverlay(
 
     val visibilityState = remember { MutableTransitionState(false) }
     var pendingExitAction by remember { mutableStateOf<(() -> Unit)?>(null) }
-
-    LaunchedEffect(Unit) {
-        visibilityState.targetState = true
-    }
+    LaunchedEffect(Unit) { visibilityState.targetState = true }
     LaunchedEffect(visibilityState.isIdle, visibilityState.currentState, pendingExitAction) {
         if (visibilityState.isIdle && !visibilityState.currentState) {
             pendingExitAction?.invoke()
             pendingExitAction = null
         }
     }
-
     fun requestExit(action: () -> Unit) {
-        if (reducedMotion) {
-            action()
-        } else {
+        if (reducedMotion) action() else {
             pendingExitAction = action
             visibilityState.targetState = false
         }
@@ -235,40 +320,134 @@ fun SnapshotOverlay(
     val selection = snapshot.selection
     val imageSelection = snapshot.imageSelection
     val highlightColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.38f)
-    val lassoColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.75f)
-    val lassoFill = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
+    val lassoColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.90f)
+    val lassoFill = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+    val handleColor = MaterialTheme.colorScheme.primary
 
-    LaunchedEffect(selection) {
-        selection?.let { query = it.text }
-    }
-    LaunchedEffect(imageSelection) {
-        imageSelection?.let { query = it.ocrText }
-    }
+    LaunchedEffect(selection) { selection?.let { query = it.text } }
+    LaunchedEffect(imageSelection) { imageSelection?.let { if (it.ocrText.isNotBlank()) query = it.ocrText } }
 
     val defaultEffects = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
     val defaultSpatial = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
     val defaultSpatialInt = MaterialTheme.motionScheme.defaultSpatialSpec<IntOffset>()
     val fastEffects = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
     val fastSpatial = MaterialTheme.motionScheme.fastSpatialSpec<Float>()
+    val fastSpatialInt = MaterialTheme.motionScheme.fastSpatialSpec<IntOffset>()
+
+    val renderedPatches = remember(snapshot.patches, textMeasurer, density) {
+        snapshot.patches.map { patch -> layoutPatch(patch, textMeasurer, density) }
+    }
+
+    val handleStemPx = with(density) { 14.dp.toPx() }
+    val handleHitPx = with(density) { 30.dp.toPx() }
+    val imageHandleHitPx = with(density) { 34.dp.toPx() }
+
+    fun hitImageHandle(position: Offset): ResizeHandle? {
+        val rect = snapshot.imageSelection?.rect ?: return null
+        val handles = imageHandlePositions(rect)
+        return handles.entries.minByOrNull { (it.value - position).getDistance() }
+            ?.takeIf { (it.value - position).getDistance() <= imageHandleHitPx }
+            ?.key
+    }
+
+    fun hitSelectionHandle(position: Offset): Boolean? {
+        val sel = snapshot.selection ?: return null
+        val (start, end) = selectionHandlePositions(sel, handleStemPx)
+        val ds = (start - position).getDistance()
+        val de = (end - position).getDistance()
+        return when {
+            ds <= handleHitPx && ds <= de -> true
+            de <= handleHitPx -> false
+            else -> null
+        }
+    }
+
+    fun cancelTranslation() {
+        translationToken += 1
+        translationJob?.cancel()
+        translationJob = null
+        translationLoading = false
+    }
+
+    fun launchTranslation(units: List<Pair<Rect, String>>) {
+        translationJob?.cancel()
+        val token = translationToken + 1
+        translationToken = token
+        snapshot.clearPatches()
+        if (units.isEmpty()) {
+            translationLoading = false
+            return
+        }
+        translationLoading = true
+        val source = snapshot.translationSource
+        val target = snapshot.translationTarget
+        translationJob = scope.launch {
+            val limit = Semaphore(4)
+            val translated = coroutineScope {
+                units.map { (rect, text) ->
+                    async { limit.withPermit { rect to onTranslate(text, source, target) } }
+                }.awaitAll()
+            }
+            if (token == translationToken && snapshot.active) {
+                snapshot.applyTranslations(translated)
+                translationLoading = false
+            }
+        }
+    }
+
+    fun retranslateAll() {
+        launchTranslation(snapshot.allTranslationUnits())
+    }
+
+    fun enterTranslationMode(selectionOnly: Boolean) {
+        snapshot.translationActive = true
+        hideResults()
+        val sel = snapshot.selection
+        if (selectionOnly && sel != null) {
+            val units = snapshot.selectionTranslationUnits()
+            snapshot.clearSelection()
+            query = ""
+            launchTranslation(units)
+        } else {
+            launchTranslation(snapshot.allTranslationUnits())
+        }
+    }
+
+    fun exitTranslationMode() {
+        cancelTranslation()
+        snapshot.translationActive = false
+        snapshot.clearPatches()
+        snapshot.clearSelection()
+    }
+
+    LaunchedEffect(snapshot.nodesVersion) {
+        if (snapshot.translationActive && !snapshot.ocrRunning) {
+            launchTranslation(snapshot.allTranslationUnits())
+        }
+    }
 
     AnimatedVisibility(
         visibleState = visibilityState,
-        enter = if (reducedMotion) {
-            EnterTransition.None
-        } else {
-            fadeIn(defaultEffects) + scaleIn(defaultSpatial, initialScale = 0.94f)
+        enter = if (reducedMotion) EnterTransition.None else {
+            fadeIn(defaultEffects) + scaleIn(
+                animationSpec = defaultSpatial,
+                initialScale = 0.92f,
+                transformOrigin = capsuleTransformOrigin(position),
+            )
         },
-        exit = if (reducedMotion) {
-            ExitTransition.None
-        } else {
-            fadeOut(defaultEffects) + scaleOut(defaultSpatial, targetScale = 0.94f)
+        exit = if (reducedMotion) ExitTransition.None else {
+            fadeOut(defaultEffects) + scaleOut(
+                animationSpec = defaultSpatial,
+                targetScale = 0.92f,
+                transformOrigin = capsuleTransformOrigin(position),
+            )
         },
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize().background(Color.Black)) {
             val screenW = constraints.maxWidth
             val screenH = constraints.maxHeight
+            val maxPanelHeight = (maxHeight * 0.72f).coerceIn(280.dp, 680.dp)
 
-            // 1. Captura congelada a pantalla completa
             val bmp = snapshot.bitmap
             if (bmp != null) {
                 Image(
@@ -279,85 +458,113 @@ fun SnapshotOverlay(
                 )
             }
 
-            // 2. Capa interactiva: viñeta + traducciones + lazo + resaltado
             Canvas(
                 modifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(Unit) {
+                    .pointerInput(snapshot) {
                         val slop = viewConfiguration.touchSlop
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
                             val start = down.position
-                            var dragging = false
+                            var mode: PointerMode? = null
+
+                            val imageHandle = hitImageHandle(start)
+                            val selectionHandle = if (imageHandle == null) hitSelectionHandle(start) else null
+                            mode = when {
+                                imageHandle != null -> PointerMode.ResizeImage(imageHandle, start)
+                                selectionHandle == true -> PointerMode.DragStartHandle(start)
+                                selectionHandle == false -> PointerMode.DragEndHandle(start)
+                                else -> null
+                            }
+
                             while (true) {
                                 val event = awaitPointerEvent()
                                 val change = event.changes.firstOrNull { it.id == down.id } ?: break
                                 if (!change.pressed) break
                                 val pos = change.position
-                                if (!dragging && (pos - start).getDistance() > slop) {
-                                    dragging = true
-                                    snapshot.beginLasso(start)
-                                    snapshot.addLassoPoint(pos)
-                                    change.consume()
-                                } else if (dragging) {
-                                    snapshot.addLassoPoint(pos)
-                                    change.consume()
+                                when (val current = mode) {
+                                    is PointerMode.ResizeImage -> {
+                                        snapshot.resizeImageSelection(current.handle, pos.x, pos.y)
+                                        change.consume()
+                                    }
+                                    is PointerMode.DragStartHandle -> {
+                                        snapshot.dragSelectionHandle(true, pos.x, pos.y)
+                                        change.consume()
+                                    }
+                                    is PointerMode.DragEndHandle -> {
+                                        snapshot.dragSelectionHandle(false, pos.x, pos.y)
+                                        change.consume()
+                                    }
+                                    is PointerMode.Lasso -> {
+                                        snapshot.addLassoPoint(pos)
+                                        change.consume()
+                                    }
+                                    null -> {
+                                        if ((pos - start).getDistance() > slop) {
+                                            snapshot.beginLasso(start)
+                                            snapshot.addLassoPoint(pos)
+                                            mode = PointerMode.Lasso(start)
+                                            hideResults()
+                                            change.consume()
+                                        }
+                                    }
                                 }
                             }
-                            if (dragging) {
-                                snapshot.finishLasso()
-                                snapshot.selection?.let { query = it.text }
-                                snapshot.imageSelection?.let { query = it.ocrText }
-                            } else {
-                                val hit = snapshot.selectAt(start.x, start.y, 28.dp.toPx())
-                                if (hit) {
+
+                            when (val finalMode = mode) {
+                                is PointerMode.Lasso -> {
+                                    snapshot.finishLasso()
                                     snapshot.selection?.let { query = it.text }
-                                } else {
-                                    snapshot.clearAllSelections()
-                                    query = ""
+                                    snapshot.imageSelection?.let { query = it.ocrText }
+                                }
+                                is PointerMode.ResizeImage,
+                                is PointerMode.DragStartHandle,
+                                is PointerMode.DragEndHandle -> {
+                                    snapshot.selection?.let { query = it.text }
+                                    snapshot.imageSelection?.let { query = it.ocrText }
+                                }
+                                null -> {
+                                    val insideImage = snapshot.imageSelection?.rect?.contains(
+                                        start.x.roundToInt(),
+                                        start.y.roundToInt(),
+                                    ) == true
+                                    if (!insideImage) {
+                                        val hit = snapshot.selectAt(start.x, start.y, 26.dp.toPx())
+                                        if (hit) {
+                                            snapshot.selection?.let { query = it.text }
+                                        } else {
+                                            snapshot.clearAllSelections()
+                                            query = ""
+                                        }
+                                        hideResults()
+                                    }
                                 }
                             }
-                            hideResults()
                         }
                     },
             ) {
-                // Viñeta negra simple alrededor de los bordes
                 drawRect(
                     brush = Brush.radialGradient(
                         colors = listOf(
                             Color.Transparent,
                             Color.Transparent,
-                            Color.Black.copy(alpha = 0.58f),
+                            Color.Black.copy(alpha = 0.42f),
                         ),
                         center = Offset(size.width / 2f, size.height / 2f),
-                        radius = max(size.width, size.height) * 0.72f,
+                        radius = max(size.width, size.height) * 0.74f,
                     ),
                 )
 
-                // Traducciones: reemplazan el texto original en su mismo rectángulo
-                snapshot.patches.forEach { patch ->
+                // Traducción in situ: fondo muestreado + texto ajustado al rectángulo original.
+                renderedPatches.forEach { rendered ->
+                    val patch = rendered.patch
                     val r = patch.rect
-                    val topLeft = Offset(r.left.toFloat(), r.top.toFloat())
-                    val patchSize = Size(r.width().toFloat(), r.height().toFloat())
                     drawRoundRect(
                         color = Color(patch.background),
-                        topLeft = topLeft,
-                        size = patchSize,
-                        cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
+                        topLeft = Offset(r.left.toFloat(), r.top.toFloat()),
+                        size = Size(r.width().toFloat(), r.height().toFloat()),
+                        cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx()),
                     )
-                    val textLen = patch.text.length.coerceAtLeast(1)
-                    val estByArea = sqrt(
-                        r.width().toFloat() * r.height().toFloat() / (0.75f * textLen),
-                    )
-                    val fontSizePx = min(r.height() * 0.72f, estByArea).coerceIn(10f, 72f)
-                    val style = TextStyle(
-                        color = Color(patch.foreground),
-                        fontSize = fontSizePx.toSp(),
-                        fontWeight = FontWeight.Medium,
-                    )
-                    val maxLines = (r.height() / (fontSizePx * 1.15f)).toInt().coerceAtLeast(1)
-                    val padH = 2.dp.toPx()
-                    val padV = ((r.height() - fontSizePx * 1.2f) / 2f).coerceAtLeast(0f)
                     clipRect(
                         left = r.left.toFloat(),
                         top = r.top.toFloat(),
@@ -365,68 +572,73 @@ fun SnapshotOverlay(
                         bottom = r.bottom.toFloat(),
                     ) {
                         drawText(
-                            textMeasurer = textMeasurer,
-                            text = patch.text,
-                            topLeft = Offset(r.left.toFloat() + padH, r.top.toFloat() + padV),
-                            style = style,
-                            overflow = TextOverflow.Ellipsis,
-                            maxLines = maxLines,
-                            size = Size(
-                                (r.width() - padH * 2).coerceAtLeast(1f),
-                                r.height().toFloat(),
-                            ),
+                            textLayoutResult = rendered.layout,
+                            topLeft = rendered.topLeft,
                         )
                     }
                 }
 
-                // Lazo de selección de imagen ya consolidado
+                // Recuadro de búsqueda de imagen con asas de redimensionado.
                 snapshot.imageSelection?.let { img ->
-                    val path = buildPath(img.path)
+                    val r = img.rect
+                    val l = r.left.toFloat()
+                    val t = r.top.toFloat()
+                    val rr = r.right.toFloat()
+                    val b = r.bottom.toFloat()
+                    val scrim = Color.Black.copy(alpha = 0.46f)
+                    drawRect(scrim, Offset(0f, 0f), Size(size.width, t.coerceAtLeast(0f)))
+                    drawRect(scrim, Offset(0f, b), Size(size.width, (size.height - b).coerceAtLeast(0f)))
+                    drawRect(scrim, Offset(0f, t), Size(l.coerceAtLeast(0f), (b - t).coerceAtLeast(0f)))
+                    drawRect(scrim, Offset(rr, t), Size((size.width - rr).coerceAtLeast(0f), (b - t).coerceAtLeast(0f)))
+                    drawRoundRect(
+                        color = lassoFill,
+                        topLeft = Offset(l, t),
+                        size = Size(r.width().toFloat(), r.height().toFloat()),
+                        cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx()),
+                    )
+                    drawRoundRect(
+                        color = lassoColor,
+                        topLeft = Offset(l, t),
+                        size = Size(r.width().toFloat(), r.height().toFloat()),
+                        cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx()),
+                        style = Stroke(width = 3.dp.toPx()),
+                    )
+                    drawRoundRect(
+                        color = Color.White,
+                        topLeft = Offset(l, t),
+                        size = Size(r.width().toFloat(), r.height().toFloat()),
+                        cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx()),
+                        style = Stroke(width = 1.dp.toPx()),
+                    )
+                    imageHandlePositions(r).values.forEach { center ->
+                        drawCircle(Color.White, radius = 8.dp.toPx(), center = center)
+                        drawCircle(
+                            handleColor,
+                            radius = 8.dp.toPx(),
+                            center = center,
+                            style = Stroke(width = 2.5.dp.toPx()),
+                        )
+                        drawCircle(handleColor, radius = 3.dp.toPx(), center = center)
+                    }
+                }
+
+                // Lazo mientras se dibuja.
+                if (snapshot.lasso.size >= 2) {
+                    val path = buildPath(snapshot.lasso)
                     drawPath(path = path, color = lassoFill)
                     drawPath(
                         path = path,
                         color = lassoColor,
-                        style = Stroke(
-                            width = 9.dp.toPx(),
-                            cap = StrokeCap.Round,
-                            join = StrokeJoin.Round,
-                        ),
+                        style = Stroke(width = 8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
                     )
                     drawPath(
                         path = path,
                         color = Color.White,
-                        style = Stroke(
-                            width = 2.5.dp.toPx(),
-                            cap = StrokeCap.Round,
-                            join = StrokeJoin.Round,
-                        ),
+                        style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
                     )
                 }
 
-                // Lazo mientras se está dibujando (estela)
-                if (snapshot.lasso.size >= 2) {
-                    val path = buildPath(snapshot.lasso)
-                    drawPath(
-                        path = path,
-                        color = lassoColor,
-                        style = Stroke(
-                            width = 9.dp.toPx(),
-                            cap = StrokeCap.Round,
-                            join = StrokeJoin.Round,
-                        ),
-                    )
-                    drawPath(
-                        path = path,
-                        color = Color.White,
-                        style = Stroke(
-                            width = 2.5.dp.toPx(),
-                            cap = StrokeCap.Round,
-                            join = StrokeJoin.Round,
-                        ),
-                    )
-                }
-
-                // Resaltado de las palabras seleccionadas: relleno ajustado, sin contorno
+                // Selección de texto: resaltado + asas estilo selección nativa de Android.
                 snapshot.selection?.let { sel ->
                     sel.rects.forEach { r ->
                         drawRoundRect(
@@ -436,44 +648,48 @@ fun SnapshotOverlay(
                             cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
                         )
                     }
+                    val (startHandle, endHandle) = selectionHandlePositions(sel, 14.dp.toPx())
+                    val first = sel.rects.first()
+                    val last = sel.rects.last()
+                    drawSelectionHandle(
+                        textAnchor = Offset(first.left.toFloat(), first.bottom.toFloat()),
+                        center = startHandle,
+                        color = handleColor,
+                    )
+                    drawSelectionHandle(
+                        textAnchor = Offset(last.right.toFloat(), last.bottom.toFloat()),
+                        center = endHandle,
+                        color = handleColor,
+                    )
                 }
             }
 
-            // 3. X (esquina superior izquierda) y Ajustes (esquina superior derecha)
             CornerButton(
                 icon = Icons.Rounded.Close,
                 description = "Cerrar",
                 onClick = { requestExit(onClose) },
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(start = 12.dp, top = 40.dp),
+                modifier = Modifier.align(Alignment.TopStart).padding(start = 12.dp, top = 40.dp),
             )
             CornerButton(
                 icon = Icons.Rounded.Settings,
                 description = "Ajustes de SSS",
                 onClick = { requestExit(onOpenSettings) },
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(end = 12.dp, top = 40.dp),
+                modifier = Modifier.align(Alignment.TopEnd).padding(end = 12.dp, top = 40.dp),
             )
 
-            // 4. Cápsula flotante de selección (texto o imagen) con HorizontalFloatingToolbar
+            // Toolbar flotante de selección.
             val activeBounds = selection?.bounds ?: imageSelection?.rect
             val toolbarWidthDp = when {
                 selection != null -> 156
-                imageSelection != null && imageSelection.ocrText.isNotBlank() -> 156
+                imageSelection != null && imageSelection.ocrText.isNotBlank() -> 172
                 else -> 112
             }
             AnimatedVisibility(
                 visible = activeBounds != null,
-                enter = if (reducedMotion) {
-                    EnterTransition.None
-                } else {
+                enter = if (reducedMotion) EnterTransition.None else {
                     scaleIn(fastSpatial, initialScale = 0.85f) + fadeIn(fastEffects)
                 },
-                exit = if (reducedMotion) {
-                    ExitTransition.None
-                } else {
+                exit = if (reducedMotion) ExitTransition.None else {
                     scaleOut(fastSpatial, targetScale = 0.85f) + fadeOut(fastEffects)
                 },
             ) {
@@ -495,55 +711,53 @@ fun SnapshotOverlay(
                                 startSearch(SearchRequest.Text(q, snapshot.provider))
                             }
                             ToolbarButton(Icons.Rounded.Translate, "Traducir") {
-                                snapshot.translateSelection(onTranslate)
-                                snapshot.clearSelection()
-                                query = ""
+                                enterTranslationMode(selectionOnly = true)
                             }
                         } else if (imageSelection != null) {
                             if (imageSelection.ocrText.isNotBlank()) {
-                                ToolbarButton(Icons.Rounded.ContentCopy, "Copiar texto de la zona") {
+                                ToolbarButton(Icons.Rounded.ContentCopy, "Copiar texto") {
                                     onCopy(imageSelection.ocrText)
                                 }
                             }
-                            ToolbarButton(Icons.Rounded.Search, "Buscar imagen") {
-                                if (imageSelection.ocrText.isBlank()) {
-                                    Toast.makeText(
-                                        context,
-                                        "No se detectó texto en la zona; comparte el recorte para buscar por imagen",
-                                        Toast.LENGTH_LONG,
-                                    ).show()
+                            ToolbarButton(Icons.Rounded.ImageSearch, "Buscar imagen") {
+                                var provider = snapshot.imageProvider
+                                var q = imageSelection.ocrText.trim().ifBlank { query.trim() }
+                                if (q.isEmpty() && !provider.supportsImageUpload) {
+                                    provider = ImageProvider.YANDEX
+                                    snapshot.imageProvider = provider
+                                    onImageProviderChange(provider)
+                                }
+                                if (q.isEmpty() && !provider.supportsImageUpload) {
+                                    Toast.makeText(context, "Escribe una búsqueda o dibuja sobre una imagen", Toast.LENGTH_SHORT).show()
                                 } else {
-                                    val q = imageSelection.ocrText.trim()
                                     query = q
                                     focusManager.clearFocus()
-                                    startSearch(SearchRequest.Image(q, snapshot.imageProvider))
+                                    val crop = snapshot.cropImageSelection()
+                                    hideResults()
+                                    startSearch(SearchRequest.Image(q, provider, crop))
                                 }
                             }
-                            ToolbarButton(Icons.Rounded.Share, "Compartir recorte", onShareImage)
+                            ToolbarButton(Icons.Rounded.Share, "Compartir") { onShareImage() }
                         }
                     }
                 }
             }
 
-            // 5. Cápsula base: (proveedor) (barra de búsqueda) (traducir) con slideIn desde CapsulePosition
+            // Cápsula base / cápsula de traducción.
             val capsuleAlign = when (position) {
                 CapsulePosition.RIGHT -> Alignment.CenterEnd
                 CapsulePosition.LEFT -> Alignment.CenterStart
                 CapsulePosition.TOP -> Alignment.TopCenter
                 CapsulePosition.BOTTOM -> Alignment.BottomCenter
             }
-            val imeBottomDp = with(density) {
-                WindowInsets.ime.getBottom(density).toDp()
-            }
+            val imeBottomDp = with(density) { WindowInsets.ime.getBottom(density).toDp() }
             val capsulePadding = when (position) {
                 CapsulePosition.RIGHT -> PaddingValues(end = 8.dp)
                 CapsulePosition.LEFT -> PaddingValues(start = 8.dp)
                 CapsulePosition.TOP -> PaddingValues(top = 64.dp)
-                CapsulePosition.BOTTOM -> PaddingValues(bottom = 32.dp + imeBottomDp)
+                CapsulePosition.BOTTOM -> PaddingValues(bottom = 28.dp + imeBottomDp)
             }
-            val capsuleEnter = if (reducedMotion) {
-                EnterTransition.None
-            } else {
+            val capsuleEnter = if (reducedMotion) EnterTransition.None else {
                 fadeIn(defaultEffects) + when (position) {
                     CapsulePosition.RIGHT -> slideInHorizontally(defaultSpatialInt) { it }
                     CapsulePosition.LEFT -> slideInHorizontally(defaultSpatialInt) { -it }
@@ -551,9 +765,7 @@ fun SnapshotOverlay(
                     CapsulePosition.BOTTOM -> slideInVertically(defaultSpatialInt) { it }
                 }
             }
-            val capsuleExit = if (reducedMotion) {
-                ExitTransition.None
-            } else {
+            val capsuleExit = if (reducedMotion) ExitTransition.None else {
                 fadeOut(defaultEffects) + when (position) {
                     CapsulePosition.RIGHT -> slideOutHorizontally(defaultSpatialInt) { it }
                     CapsulePosition.LEFT -> slideOutHorizontally(defaultSpatialInt) { -it }
@@ -565,115 +777,128 @@ fun SnapshotOverlay(
                 visible = visibilityState.targetState,
                 enter = capsuleEnter,
                 exit = capsuleExit,
-                modifier = Modifier
-                    .align(capsuleAlign)
-                    .padding(capsulePadding),
+                modifier = Modifier.align(capsuleAlign).padding(capsulePadding),
             ) {
-                BaseSearchCapsule(
-                    query = query,
-                    onQueryChange = { query = it },
-                    ocrRunning = snapshot.ocrRunning,
-                    reducedMotion = reducedMotion,
-                    providerBadge = snapshot.provider.badge,
-                    providerLabel = snapshot.provider.label,
-                    onProviderClick = {
-                        val next = snapshot.provider.next()
-                        onCycleProvider()
-                        val current = activeRequest
-                        if (resultsVisible && current is SearchRequest.Text) {
-                            startSearch(SearchRequest.Text(current.query, next))
+                AnimatedContent(
+                    targetState = snapshot.translationActive,
+                    transitionSpec = {
+                        if (reducedMotion) EnterTransition.None togetherWith ExitTransition.None else {
+                            (fadeIn(fastEffects) + slideInHorizontally(fastSpatialInt) { if (targetState) it / 4 else -it / 4 })
+                                .togetherWith(
+                                    fadeOut(fastEffects) + slideOutHorizontally(fastSpatialInt) { if (targetState) -it / 4 else it / 4 },
+                                )
                         }
                     },
-                    ocrLanguage = snapshot.ocrLanguage,
-                    translationTarget = snapshot.translationTarget,
-                    onOcrLanguageChange = onOcrLanguageChange,
-                    onTranslationTargetChange = onTranslationTargetChange,
-                    onSubmit = {
-                        val q = query.trim().ifBlank { snapshot.selection?.text.orEmpty() }.trim()
-                        if (q.isEmpty()) {
-                            Toast.makeText(context, "Escribe o selecciona algo para buscar", Toast.LENGTH_SHORT).show()
-                        } else {
-                            query = q
-                            focusManager.clearFocus()
-                            startSearch(SearchRequest.Text(q, snapshot.provider))
-                        }
-                    },
-                    onTranslate = {
-                        val sel = snapshot.selection
-                        if (sel != null) {
-                            snapshot.translateSelection(onTranslate)
-                            snapshot.clearSelection()
-                            query = ""
-                        } else {
-                            snapshot.translateAll(onTranslate)
-                        }
-                    },
-                    modifier = Modifier.width(300.dp),
-                )
+                    label = "capsule_mode",
+                ) { translating ->
+                    if (translating) {
+                        TranslationCapsule(
+                            source = snapshot.translationSource,
+                            target = snapshot.translationTarget,
+                            detectedLabel = detectedLanguageLabel(translator, snapshot, selection),
+                            onSourceChange = { source ->
+                                onTranslationSourceChange(source)
+                                retranslateAll()
+                            },
+                            onTargetChange = { target ->
+                                onTranslationTargetChange(target)
+                                retranslateAll()
+                            },
+                            loading = translationLoading,
+                            onExit = { exitTranslationMode() },
+                            modifier = Modifier.width(336.dp),
+                        )
+                    } else {
+                        SearchCapsule(
+                            query = query,
+                            onQueryChange = { query = it },
+                            ocrRunning = snapshot.ocrRunning,
+                            reducedMotion = reducedMotion,
+                            searchMode = searchMode,
+                            textProvider = snapshot.provider,
+                            imageProvider = snapshot.imageProvider,
+                            onTextProviderSelected = { provider ->
+                                onTextProviderChange(provider)
+                                snapshot.provider = provider
+                                val current = activeRequest
+                                if (resultsVisible && current is SearchRequest.Text) {
+                                    startSearch(SearchRequest.Text(current.query, provider))
+                                }
+                            },
+                            onImageProviderSelected = { provider ->
+                                onImageProviderChange(provider)
+                                snapshot.imageProvider = provider
+                                val current = activeRequest
+                                if (resultsVisible && current is SearchRequest.Image) {
+                                    startSearch(current.copy(provider = provider))
+                                }
+                            },
+                            onSubmit = {
+                                val q = query.trim().ifBlank { snapshot.selection?.text.orEmpty() }.trim()
+                                if (searchMode == SearchMode.IMAGE) {
+                                    val crop = snapshot.imageSelection?.let { snapshot.cropImageSelection() }
+                                    if (q.isEmpty() && (crop == null || !snapshot.imageProvider.supportsImageUpload)) {
+                                        Toast.makeText(context, "Escribe o dibuja una zona", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        query = q
+                                        focusManager.clearFocus()
+                                        startSearch(SearchRequest.Image(q, snapshot.imageProvider, crop))
+                                    }
+                                } else if (q.isEmpty()) {
+                                    Toast.makeText(context, "Escribe o selecciona algo", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    query = q
+                                    focusManager.clearFocus()
+                                    startSearch(SearchRequest.Text(q, snapshot.provider))
+                                }
+                            },
+                            onTranslate = {
+                                if (snapshot.translationActive) exitTranslationMode()
+                                else enterTranslationMode(selectionOnly = snapshot.selection != null)
+                            },
+                            modifier = Modifier.width(336.dp),
+                        )
+                    }
+                }
             }
 
-            // 6. Cápsula expandida con resultados (crece hacia arriba o hacia abajo)
+            // Panel de resultados grande con pestañas.
             val currentResults = results
-            val panelEnter = if (reducedMotion) {
-                EnterTransition.None
-            } else {
-                expandVertically(
-                    animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
-                    expandFrom = if (position == CapsulePosition.TOP) Alignment.Top else Alignment.Bottom,
-                ) + fadeIn(defaultEffects)
+            val panelEnter = if (reducedMotion) EnterTransition.None else {
+                scaleIn(fastSpatial, initialScale = 0.92f) + fadeIn(fastEffects) +
+                    if (position == CapsulePosition.TOP) slideInVertically(defaultSpatialInt) { -it / 5 }
+                    else slideInVertically(defaultSpatialInt) { it / 5 }
             }
-            val panelExit = if (reducedMotion) {
-                ExitTransition.None
-            } else {
-                shrinkVertically(
-                    animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
-                    shrinkTowards = if (position == CapsulePosition.TOP) Alignment.Top else Alignment.Bottom,
-                ) + fadeOut(defaultEffects)
+            val panelExit = if (reducedMotion) ExitTransition.None else {
+                scaleOut(fastSpatial, targetScale = 0.92f) + fadeOut(fastEffects)
             }
-            val panelAlign = when (position) {
-                CapsulePosition.TOP -> Alignment.TopCenter
-                CapsulePosition.BOTTOM -> Alignment.BottomCenter
-                CapsulePosition.RIGHT -> Alignment.CenterEnd
-                CapsulePosition.LEFT -> Alignment.CenterStart
-            }
+            val panelAlign = if (position == CapsulePosition.TOP) Alignment.TopCenter else Alignment.BottomCenter
             val panelPadding = when (position) {
                 CapsulePosition.TOP -> PaddingValues(top = 64.dp + 52.dp + 8.dp)
-                CapsulePosition.BOTTOM -> PaddingValues(bottom = 32.dp + imeBottomDp + 52.dp + 8.dp)
-                CapsulePosition.RIGHT -> PaddingValues(end = 8.dp)
-                CapsulePosition.LEFT -> PaddingValues(start = 8.dp)
+                CapsulePosition.BOTTOM -> PaddingValues(bottom = 28.dp + imeBottomDp + 52.dp + 8.dp)
+                CapsulePosition.LEFT, CapsulePosition.RIGHT -> PaddingValues(bottom = 24.dp + imeBottomDp)
             }
-            val sideOffsetPx = with(density) { (26.dp + 8.dp).roundToPx() }
             AnimatedVisibility(
                 visible = resultsVisible && currentResults != null,
                 enter = panelEnter,
                 exit = panelExit,
-                modifier = Modifier
-                    .align(panelAlign)
-                    .padding(panelPadding)
-                    .offset {
-                        if (position.isVertical) {
-                            IntOffset(0, -(panelHeightPx / 2 + sideOffsetPx))
-                        } else {
-                            IntOffset.Zero
-                        }
-                    },
+                modifier = Modifier.align(panelAlign).padding(panelPadding).padding(horizontal = 10.dp),
             ) {
                 if (currentResults != null) {
                     SearchResultsPanel(
                         state = currentResults,
+                        selectedTab = selectedTab,
+                        onTabSelected = { selectedTab = it },
                         reducedMotion = reducedMotion,
+                        maxHeight = maxPanelHeight,
                         onClose = { hideResults() },
                         onOpenUrl = { url -> onOpenResultUrl(url) },
                         onOpenInBrowser = {
-                            val req = currentResults.request
-                            if (req is SearchRequest.Image) {
-                                onOpenImageSearch(req.query)
-                            } else {
-                                onOpenTextSearch(req.query)
+                            when (val req = currentResults.request) {
+                                is SearchRequest.Text -> onOpenTextSearch(req.query, req.provider)
+                                is SearchRequest.Image -> onOpenImageSearch(req.query.ifBlank { "imagen" }, req.provider)
                             }
                         },
-                        onHeightChanged = { panelHeightPx = it },
-                        modifier = Modifier.width(300.dp),
                     )
                 }
             }
@@ -681,13 +906,123 @@ fun SnapshotOverlay(
     }
 }
 
+private fun capsuleTransformOrigin(position: CapsulePosition) = when (position) {
+    CapsulePosition.BOTTOM -> androidx.compose.ui.graphics.TransformOrigin(0.5f, 1f)
+    CapsulePosition.TOP -> androidx.compose.ui.graphics.TransformOrigin(0.5f, 0f)
+    CapsulePosition.LEFT -> androidx.compose.ui.graphics.TransformOrigin(0f, 0.5f)
+    CapsulePosition.RIGHT -> androidx.compose.ui.graphics.TransformOrigin(1f, 0.5f)
+}
+
+private fun selectionHandlePositions(sel: TextSelection, stemPx: Float): Pair<Offset, Offset> {
+    val first = sel.rects.firstOrNull() ?: return Offset.Zero to Offset.Zero
+    val last = sel.rects.lastOrNull() ?: first
+    return Offset(first.left.toFloat(), first.bottom + stemPx) to
+        Offset(last.right.toFloat(), last.bottom + stemPx)
+}
+
+private fun imageHandlePositions(rect: Rect): Map<ResizeHandle, Offset> = mapOf(
+    ResizeHandle.TOP_LEFT to Offset(rect.left.toFloat(), rect.top.toFloat()),
+    ResizeHandle.TOP_RIGHT to Offset(rect.right.toFloat(), rect.top.toFloat()),
+    ResizeHandle.BOTTOM_LEFT to Offset(rect.left.toFloat(), rect.bottom.toFloat()),
+    ResizeHandle.BOTTOM_RIGHT to Offset(rect.right.toFloat(), rect.bottom.toFloat()),
+)
+
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawSelectionHandle(
+    textAnchor: Offset,
+    center: Offset,
+    color: Color,
+) {
+    drawLine(
+        color = color,
+        start = textAnchor,
+        end = center,
+        strokeWidth = 2.5.dp.toPx(),
+        cap = StrokeCap.Round,
+    )
+    drawCircle(color = color, radius = 8.dp.toPx(), center = center)
+    drawCircle(
+        color = Color.White.copy(alpha = 0.9f),
+        radius = 2.4.dp.toPx(),
+        center = center,
+    )
+}
+
+private fun detectedLanguageLabel(
+    translator: LocalTranslator,
+    snapshot: SnapshotState,
+    selection: TextSelection?,
+): String {
+    val sample = selection?.text?.takeIf { it.isNotBlank() }
+        ?: snapshot.orderedNodes().take(24).joinToString(" ") { it.text }
+    return when (translator.detectLanguage(sample)) {
+        "es" -> "Español"
+        "en" -> "Inglés"
+        else -> ""
+    }
+}
+
+private fun layoutPatch(
+    patch: TranslationPatch,
+    measurer: androidx.compose.ui.text.TextMeasurer,
+    density: Density,
+): RenderedPatch {
+    val r = patch.rect
+    val padH = with(density) { 2.dp.toPx() }
+    val padV = with(density) { 1.dp.toPx() }
+    val maxW = (r.width() - padH * 2).coerceAtLeast(1f)
+    val maxH = (r.height() - padV * 2).coerceAtLeast(1f)
+    val maxFont = (maxH * 0.88f).coerceAtLeast(1f)
+    val minFont = with(density) { 7.sp.toPx() }
+    var fontPx = maxFont
+    var best: TextLayoutResult? = null
+    var attempts = 0
+    while (attempts < 12 && fontPx >= minFont) {
+        val style = TextStyle(
+            color = Color(patch.foreground),
+            fontSize = with(density) { fontPx.toSp() },
+            lineHeight = with(density) { (fontPx * 1.06f).toSp() },
+            fontWeight = FontWeight.Medium,
+        )
+        val layout = measurer.measure(
+            text = AnnotatedString(patch.text),
+            style = style,
+            overflow = TextOverflow.Ellipsis,
+            maxLines = 6,
+            constraints = Constraints(
+                maxWidth = maxW.roundToInt().coerceAtLeast(1),
+                maxHeight = maxH.roundToInt().coerceAtLeast(1),
+            ),
+        )
+        best = layout
+        if (!layout.hasVisualOverflow && layout.size.width <= maxW + 0.5f &&
+            layout.size.height <= maxH + 0.5f
+        ) {
+            break
+        }
+        fontPx *= 0.84f
+        attempts++
+    }
+    val layout = best ?: measurer.measure(
+        text = AnnotatedString(patch.text),
+        style = TextStyle(
+            color = Color(patch.foreground),
+            fontSize = with(density) { minFont.toSp() },
+            fontWeight = FontWeight.Medium,
+        ),
+        overflow = TextOverflow.Clip,
+        maxLines = 4,
+        constraints = Constraints(maxWidth = maxW.roundToInt().coerceAtLeast(1)),
+    )
+    val x = r.left + padH
+    val y = r.top + ((r.height() - layout.size.height) / 2f).coerceAtLeast(0f)
+    return RenderedPatch(patch, layout, Offset(x, y))
+}
+
 private fun buildPath(points: List<Offset>): Path {
     val path = Path()
     if (points.isEmpty()) return path
     path.moveTo(points.first().x, points.first().y)
-    for (i in 1 until points.size) {
-        path.lineTo(points[i].x, points[i].y)
-    }
+    for (i in 1 until points.size) path.lineTo(points[i].x, points[i].y)
     return path
 }
 
@@ -701,7 +1036,7 @@ private fun CornerButton(
     Surface(
         modifier = modifier.size(44.dp),
         shape = CircleShape,
-        color = Color.Black.copy(alpha = 0.5f),
+        color = Color.Black.copy(alpha = 0.45f),
     ) {
         IconButton(onClick = onClick, modifier = Modifier.size(44.dp)) {
             Icon(
@@ -714,7 +1049,6 @@ private fun CornerButton(
     }
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun FloatingSelectionToolbar(
     rectPx: Rect,
@@ -732,7 +1066,6 @@ private fun FloatingSelectionToolbar(
     val x = (rectPx.left - tw / 2).coerceIn(0, (screenW - tw).coerceAtLeast(0))
     val above = rectPx.top - th - gap
     val y = if (above >= 0) above else (rectPx.bottom + gap).coerceAtMost((screenH - th).coerceAtLeast(0))
-
     HorizontalFloatingToolbar(
         expanded = true,
         colors = FloatingToolbarDefaults.vibrantFloatingToolbarColors(),
@@ -749,36 +1082,32 @@ private fun ToolbarButton(
     onClick: () -> Unit,
 ) {
     IconButton(onClick = onClick, modifier = Modifier.size(40.dp)) {
-        Icon(
-            imageVector = icon,
-            contentDescription = description,
-            modifier = Modifier.size(20.dp),
-        )
+        Icon(imageVector = icon, contentDescription = description, modifier = Modifier.size(20.dp))
     }
 }
 
-/** Cápsula base: proveedor + barra de búsqueda + idiomas + traducir. */
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+/** Cápsula base: proveedor (lista vertical) + barra de búsqueda + traducir. */
 @Composable
-private fun BaseSearchCapsule(
+private fun SearchCapsule(
     query: String,
     onQueryChange: (String) -> Unit,
     ocrRunning: Boolean,
     reducedMotion: Boolean,
-    providerBadge: String,
-    providerLabel: String,
-    onProviderClick: () -> Unit,
-    ocrLanguage: OcrLanguage,
-    translationTarget: TranslationTarget,
-    onOcrLanguageChange: (OcrLanguage) -> Unit,
-    onTranslationTargetChange: (TranslationTarget) -> Unit,
+    searchMode: SearchMode,
+    textProvider: SearchProvider,
+    imageProvider: ImageProvider,
+    onTextProviderSelected: (SearchProvider) -> Unit,
+    onImageProviderSelected: (ImageProvider) -> Unit,
     onSubmit: () -> Unit,
     onTranslate: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var languageMenuOpen by remember { mutableStateOf(false) }
+    var providerMenuOpen by remember { mutableStateOf(false) }
+    val isImage = searchMode == SearchMode.IMAGE
+    val badge = if (isImage) imageProvider.badge else textProvider.badge
+    val providerLabel = if (isImage) imageProvider.label else textProvider.label
     Surface(
-        modifier = modifier.height(52.dp),
+        modifier = modifier.height(54.dp),
         shape = RoundedCornerShape(50),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         tonalElevation = 4.dp,
@@ -788,46 +1117,87 @@ private fun BaseSearchCapsule(
             modifier = Modifier.fillMaxSize().padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // Proveedor (tocar para cambiar) o indicador de OCR en curso
-            Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primaryContainer)
-                    .clickable(onClick = onProviderClick),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (ocrRunning) {
-                    if (reducedMotion) {
-                        Icon(
-                            imageVector = Icons.Rounded.HourglassTop,
-                            contentDescription = "Detectando texto",
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.size(18.dp),
+            Box {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (isImage) MaterialTheme.colorScheme.tertiaryContainer
+                            else MaterialTheme.colorScheme.primaryContainer,
                         )
+                        .clickable { providerMenuOpen = true },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (ocrRunning && !isImage) {
+                        if (reducedMotion) {
+                            Icon(
+                                Icons.Rounded.HourglassTop,
+                                contentDescription = "Detectando texto",
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        } else {
+                            LoadingIndicator(
+                                modifier = Modifier.size(22.dp),
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                        }
                     } else {
-                        LoadingIndicator(
-                            modifier = Modifier.size(22.dp),
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        Text(
+                            text = badge,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isImage) MaterialTheme.colorScheme.onTertiaryContainer
+                            else MaterialTheme.colorScheme.onPrimaryContainer,
+                            maxLines = 1,
                         )
                     }
-                } else {
-                    Text(
-                        text = providerBadge,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    )
+                }
+                DropdownMenu(
+                    expanded = providerMenuOpen,
+                    onDismissRequest = { providerMenuOpen = false },
+                ) {
+                    if (isImage) {
+                        ImageProvider.entries.forEach { option ->
+                            DropdownMenuItem(
+                                text = { Text(option.label) },
+                                leadingIcon = {
+                                    ProviderBadge(option.badge, selected = option == imageProvider, selectedColor = MaterialTheme.colorScheme.tertiary)
+                                },
+                                trailingIcon = if (option == imageProvider) {
+                                    { Icon(Icons.Rounded.Check, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary) }
+                                } else null,
+                                onClick = {
+                                    onImageProviderSelected(option)
+                                    providerMenuOpen = false
+                                },
+                            )
+                        }
+                    } else {
+                        SearchProvider.entries.forEach { option ->
+                            DropdownMenuItem(
+                                text = { Text(option.label) },
+                                leadingIcon = {
+                                    ProviderBadge(option.badge, selected = option == textProvider, selectedColor = MaterialTheme.colorScheme.primary)
+                                },
+                                trailingIcon = if (option == textProvider) {
+                                    { Icon(Icons.Rounded.Check, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary) }
+                                } else null,
+                                onClick = {
+                                    onTextProviderSelected(option)
+                                    providerMenuOpen = false
+                                },
+                            )
+                        }
+                    }
                 }
             }
 
-            // Barra de búsqueda
             BasicTextField(
                 value = query,
                 onValueChange = onQueryChange,
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(horizontal = 10.dp),
+                modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
                 singleLine = true,
                 textStyle = TextStyle(
                     color = MaterialTheme.colorScheme.onSurface,
@@ -840,10 +1210,15 @@ private fun BaseSearchCapsule(
                     Box(contentAlignment = Alignment.CenterStart) {
                         if (query.isEmpty()) {
                             Text(
-                                text = if (ocrRunning) "Detectando texto…" else "Buscar en $providerLabel",
+                                text = when {
+                                    ocrRunning && !isImage -> "Detectando texto…"
+                                    isImage -> "Buscar imagen en $providerLabel"
+                                    else -> "Buscar en $providerLabel"
+                                },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                         inner()
@@ -851,80 +1226,6 @@ private fun BaseSearchCapsule(
                 },
             )
 
-            // Selector de idiomas (OCR y destino de traducción)
-            Box {
-                IconButton(
-                    onClick = { languageMenuOpen = true },
-                    modifier = Modifier.size(36.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Language,
-                        contentDescription = "Idiomas: OCR ${ocrLanguage.label}, traducir a ${translationTarget.label}",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-                DropdownMenu(
-                    expanded = languageMenuOpen,
-                    onDismissRequest = { languageMenuOpen = false },
-                ) {
-                    Text(
-                        text = "Texto (OCR)",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                    )
-                    OcrLanguage.entries.forEach { option ->
-                        DropdownMenuItem(
-                            text = { Text(option.label) },
-                            leadingIcon = if (option == ocrLanguage) {
-                                {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Check,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                            } else {
-                                null
-                            },
-                            onClick = {
-                                onOcrLanguageChange(option)
-                                languageMenuOpen = false
-                            },
-                        )
-                    }
-                    HorizontalDivider()
-                    Text(
-                        text = "Traducir hacia",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                    )
-                    TranslationTarget.entries.forEach { option ->
-                        DropdownMenuItem(
-                            text = { Text(option.label) },
-                            leadingIcon = if (option == translationTarget) {
-                                {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Check,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                            } else {
-                                null
-                            },
-                            onClick = {
-                                onTranslationTargetChange(option)
-                                languageMenuOpen = false
-                            },
-                        )
-                    }
-                }
-            }
-
-            // Traducir
             IconButton(onClick = onTranslate, modifier = Modifier.size(40.dp)) {
                 Icon(
                     imageVector = Icons.Rounded.Translate,
@@ -937,31 +1238,179 @@ private fun BaseSearchCapsule(
     }
 }
 
-private sealed interface SearchRequest {
-    val query: String
-    data class Text(override val query: String, val provider: SearchProvider) : SearchRequest
-    data class Image(override val query: String, val provider: ImageProvider) : SearchRequest
+@Composable
+private fun ProviderBadge(
+    badge: String,
+    selected: Boolean,
+    selectedColor: Color,
+) {
+    Box(
+        modifier = Modifier
+            .size(28.dp)
+            .clip(CircleShape)
+            .background(if (selected) selectedColor else MaterialTheme.colorScheme.surfaceContainerHighest),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = badge,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
 }
 
-private data class SearchResultsUi(
-    val request: SearchRequest,
-    val loading: Boolean,
-    val textResults: List<SearchResultItem> = emptyList(),
-    val imageResults: List<ImageResultItem> = emptyList(),
-    val error: String? = null,
-)
+/** Cápsula en modo traducción: origen -> destino + botón para salir. */
+@Composable
+private fun TranslationCapsule(
+    source: TranslationSource,
+    target: TranslationTarget,
+    detectedLabel: String,
+    loading: Boolean,
+    onSourceChange: (TranslationSource) -> Unit,
+    onTargetChange: (TranslationTarget) -> Unit,
+    onExit: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var sourceMenuOpen by remember { mutableStateOf(false) }
+    var targetMenuOpen by remember { mutableStateOf(false) }
+    val sourceLabel = when (source) {
+        TranslationSource.AUTO -> if (detectedLabel.isBlank()) "Auto" else "Auto · $detectedLabel"
+        else -> source.label
+    }
+    val targetLabel = target.label
+    Surface(
+        modifier = modifier.height(54.dp),
+        shape = RoundedCornerShape(50),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        tonalElevation = 4.dp,
+        shadowElevation = 10.dp,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxSize().padding(horizontal = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Box(modifier = Modifier.weight(1f)) {
+                Surface(
+                    onClick = { sourceMenuOpen = true },
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = sourceLabel,
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        Icon(Icons.Rounded.ArrowDropDown, null, Modifier.size(18.dp))
+                    }
+                }
+                DropdownMenu(
+                    expanded = sourceMenuOpen,
+                    onDismissRequest = { sourceMenuOpen = false },
+                ) {
+                    TranslationSource.entries.forEach { option ->
+                        val label = if (option == TranslationSource.AUTO && detectedLabel.isNotBlank()) {
+                            "Auto · $detectedLabel"
+                        } else option.label
+                        DropdownMenuItem(
+                            text = { Text(label) },
+                            trailingIcon = if (option == source) {
+                                { Icon(Icons.Rounded.Check, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary) }
+                            } else null,
+                            onClick = {
+                                sourceMenuOpen = false
+                                if (option != source) onSourceChange(option)
+                            },
+                        )
+                    }
+                }
+            }
 
-/** Panel de resultados que se despliega pegado a la cápsula base. */
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(16.dp),
+            )
+
+            Box(modifier = Modifier.weight(1f)) {
+                Surface(
+                    onClick = { targetMenuOpen = true },
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = targetLabel,
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        Icon(Icons.Rounded.ArrowDropDown, null, Modifier.size(18.dp))
+                    }
+                }
+                DropdownMenu(
+                    expanded = targetMenuOpen,
+                    onDismissRequest = { targetMenuOpen = false },
+                ) {
+                    TranslationTarget.entries.forEach { option ->
+                        DropdownMenuItem(
+                            text = { Text(option.label) },
+                            trailingIcon = if (option == target) {
+                                { Icon(Icons.Rounded.Check, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary) }
+                            } else null,
+                            onClick = {
+                                targetMenuOpen = false
+                                if (option != target) onTargetChange(option)
+                            },
+                        )
+                    }
+                }
+            }
+
+            IconButton(onClick = onExit, modifier = Modifier.size(40.dp)) {
+                if (loading) {
+                    LoadingIndicator(
+                        modifier = Modifier.size(22.dp),
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.Translate,
+                        contentDescription = "Salir de traducción",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Panel de resultados grande con pestañas Todo / Imágenes / Web. */
 @Composable
 private fun SearchResultsPanel(
     state: SearchResultsUi,
+    selectedTab: ResultTab,
+    onTabSelected: (ResultTab) -> Unit,
     reducedMotion: Boolean,
+    maxHeight: androidx.compose.ui.unit.Dp,
     onClose: () -> Unit,
     onOpenUrl: (String) -> Unit,
     onOpenInBrowser: () -> Unit,
-    onHeightChanged: (Int) -> Unit,
-    modifier: Modifier = Modifier,
 ) {
     val providerLabel = when (val req = state.request) {
         is SearchRequest.Text -> req.provider.label
@@ -969,121 +1418,166 @@ private fun SearchResultsPanel(
     }
     val query = state.request.query
     Surface(
-        modifier = modifier.onSizeChanged { onHeightChanged(it.height) },
-        shape = MaterialTheme.shapes.large,
+        modifier = Modifier.fillMaxWidth().heightIn(max = maxHeight),
+        shape = RoundedCornerShape(28.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         tonalElevation = 4.dp,
-        shadowElevation = 10.dp,
+        shadowElevation = 12.dp,
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 300.dp)
-                .verticalScroll(rememberScrollState())
-                .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth().padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = "Resultados · $providerLabel",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                IconButton(onClick = onClose, modifier = Modifier.size(32.dp)) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "Cerrar resultados",
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-            }
-
-            when {
-                state.loading -> Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    if (reducedMotion) {
-                        Icon(
-                            imageVector = Icons.Rounded.HourglassTop,
-                            contentDescription = "Buscando",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    } else {
-                        LoadingIndicator(
-                            modifier = Modifier.size(22.dp),
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                    }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Buscando «$query» en $providerLabel…",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        text = query.ifBlank { "Búsqueda de imagen" },
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
-                }
-
-                state.error != null -> {
                     Text(
-                        text = state.error,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        text = providerLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
                     )
-                    Button(onClick = onOpenInBrowser, modifier = Modifier.fillMaxWidth()) {
-                        Text("Abrir en $providerLabel")
+                }
+                IconButton(onClick = onClose, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Cerrar resultados", modifier = Modifier.size(20.dp))
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                ResultTab.entries.forEach { tab ->
+                    val selected = tab == selectedTab
+                    val bg by animateColorAsState(
+                        if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest,
+                        label = "tab_bg",
+                    )
+                    val fg by animateColorAsState(
+                        if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        label = "tab_fg",
+                    )
+                    Surface(
+                        onClick = { onTabSelected(tab) },
+                        shape = RoundedCornerShape(50),
+                        color = bg,
+                        contentColor = fg,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(
+                            text = tab.label,
+                            style = MaterialTheme.typography.labelLarge,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            modifier = Modifier.padding(vertical = 9.dp),
+                        )
                     }
                 }
+            }
 
-                state.request is SearchRequest.Text -> {
-                    if (state.textResults.isEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                when {
+                    state.loading -> Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(vertical = 12.dp),
+                    ) {
+                        if (reducedMotion) {
+                            Icon(Icons.Rounded.HourglassTop, null, tint = MaterialTheme.colorScheme.primary)
+                        } else {
+                            LoadingIndicator(modifier = Modifier.size(28.dp), color = MaterialTheme.colorScheme.primary)
+                        }
+                        Text("Buscando…", style = MaterialTheme.typography.bodyMedium)
+                    }
+
+                    state.error != null -> {
                         Text(
-                            text = "Sin resultados para «$query».",
-                            style = MaterialTheme.typography.bodySmall,
+                            text = state.error,
+                            style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                    } else {
-                        state.textResults.take(4).forEach { item ->
-                            TextResultCard(item = item, onClick = { onOpenUrl(item.url) })
+                        Button(onClick = onOpenInBrowser, modifier = Modifier.fillMaxWidth()) {
+                            Text("Abrir en $providerLabel")
                         }
                     }
-                    TextButton(onClick = onOpenInBrowser, modifier = Modifier.fillMaxWidth()) {
-                        Text("Ver todos en $providerLabel")
-                    }
-                }
 
-                state.request is SearchRequest.Image -> {
-                    if (state.imageResults.isEmpty()) {
-                        Text(
-                            text = "Sin resultados de imágenes para «$query».",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    } else {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            state.imageResults.take(8).forEach { item ->
-                                ImageResultCard(
-                                    item = item,
-                                    onClick = {
-                                        onOpenUrl(item.pageUrl.ifBlank { item.imageUrl })
-                                    },
-                                )
+                    else -> {
+                        val showImages = selectedTab == ResultTab.ALL || selectedTab == ResultTab.IMAGES
+                        val showWeb = selectedTab == ResultTab.ALL || selectedTab == ResultTab.WEB
+                        if (showImages && state.imageResults.isNotEmpty()) {
+                            if (selectedTab == ResultTab.ALL) SectionTitle("Imágenes")
+                            ImageResultsGrid(
+                                items = if (selectedTab == ResultTab.ALL) state.imageResults.take(6) else state.imageResults,
+                                onOpenUrl = onOpenUrl,
+                            )
+                        }
+                        if (showWeb && state.textResults.isNotEmpty()) {
+                            if (selectedTab == ResultTab.ALL) SectionTitle("Web")
+                            state.textResults.forEach { item ->
+                                TextResultCard(item = item, onClick = { onOpenUrl(item.url) })
                             }
                         }
-                    }
-                    TextButton(onClick = onOpenInBrowser, modifier = Modifier.fillMaxWidth()) {
-                        Text("Abrir en $providerLabel")
+                        if ((selectedTab == ResultTab.IMAGES && state.imageResults.isEmpty()) ||
+                            (selectedTab == ResultTab.WEB && state.textResults.isEmpty()) ||
+                            (selectedTab == ResultTab.ALL && state.imageResults.isEmpty() && state.textResults.isEmpty())
+                        ) {
+                            Text(
+                                text = "Sin resultados",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(vertical = 12.dp),
+                            )
+                        }
+                        TextButton(onClick = onOpenInBrowser, modifier = Modifier.fillMaxWidth()) {
+                            Text("Abrir en $providerLabel")
+                        }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SectionTitle(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.titleSmall,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+@Composable
+private fun ImageResultsGrid(
+    items: List<ImageResultItem>,
+    onOpenUrl: (String) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        items.chunked(2).forEach { rowItems ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                rowItems.forEach { item ->
+                    ImageResultCard(
+                        item = item,
+                        onClick = { onOpenUrl(item.pageUrl.ifBlank { item.imageUrl }) },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                if (rowItems.size == 1) Spacer(modifier = Modifier.weight(1f))
             }
         }
     }
@@ -1094,28 +1588,29 @@ private fun TextResultCard(
     item: SearchResultItem,
     onClick: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(18.dp)
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
             .background(MaterialTheme.colorScheme.surfaceContainer)
             .clickable(onClick = onClick)
-            .padding(10.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Text(
             text = item.title,
-            style = MaterialTheme.typography.titleSmall,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
         if (item.snippet.isNotBlank()) {
             Text(
                 text = item.snippet,
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
+                maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -1133,25 +1628,22 @@ private fun TextResultCard(
 private fun ImageResultCard(
     item: ImageResultItem,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val thumbnail by produceState<ImageBitmap?>(initialValue = null, key1 = item.thumbnailUrl) {
         value = SearchClient.loadThumbnail(item.thumbnailUrl)
     }
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(18.dp)
     Column(
-        modifier = Modifier
-            .width(104.dp)
+        modifier = modifier
             .clip(shape)
             .background(MaterialTheme.colorScheme.surfaceContainer)
-            .clickable(onClick = onClick)
-            .padding(6.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+            .clickable(onClick = onClick),
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(72.dp)
-                .clip(RoundedCornerShape(8.dp))
+                .height(148.dp)
                 .background(MaterialTheme.colorScheme.surfaceContainerHighest),
             contentAlignment = Alignment.Center,
         ) {
@@ -1168,24 +1660,30 @@ private fun ImageResultCard(
                     imageVector = Icons.Rounded.Search,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(22.dp),
+                    modifier = Modifier.size(24.dp),
                 )
             }
         }
-        Text(
-            text = item.title.ifBlank { item.source.ifBlank { "Imagen" } },
-            style = MaterialTheme.typography.bodySmall,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
-        if (item.source.isNotBlank()) {
+        Column(
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
             Text(
-                text = item.source,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.primary,
-                maxLines = 1,
+                text = item.title.ifBlank { item.source.ifBlank { "Imagen" } },
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (item.source.isNotBlank()) {
+                Text(
+                    text = item.source,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }

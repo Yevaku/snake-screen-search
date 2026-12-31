@@ -4,7 +4,7 @@ import java.util.Locale
 
 /** Idioma al que se traduce en pantalla. */
 enum class TranslationTarget(val label: String) {
-    AUTO("Automático"),
+    AUTO("Sistema"),
     SPANISH("Español"),
     ENGLISH("Inglés");
 

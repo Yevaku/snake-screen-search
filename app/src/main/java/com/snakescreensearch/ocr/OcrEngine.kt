@@ -2,9 +2,13 @@ package com.snakescreensearch.ocr
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Rect
 import com.googlecode.tesseract.android.TessBaseAPI
 import com.snakescreensearch.accessibility.ScreenNode
 import java.io.File
+import kotlin.math.roundToInt
 
 /**
  * Reconocimiento óptico de caracteres 100% local con Tesseract (FOSS, Apache 2.0).
@@ -97,16 +101,31 @@ class OcrEngine(context: Context) {
      * Reconoce el texto de la captura con los idiomas Tesseract indicados (p. ej.
      * "spa+eng") y devuelve las palabras detectadas en orden de lectura, con
      * coordenadas de pantalla (la captura es de pantalla completa).
+     *
+     * Preprocesa la captura a escala de grises, invierte fondos oscuros (Tesseract
+     * está entrenado con texto oscuro sobre fondo claro) y la escala ligeramente
+     * para mejorar la lectura de tipografías pequeñas de móvil.
      */
     fun recognize(bitmap: Bitmap, language: String = "spa+eng"): List<ScreenNode> {
         val engine = ensureInit(language) ?: return emptyList()
+        val prepared = try {
+            prepareBitmap(bitmap)
+        } catch (_: Throwable) {
+            Prepared(bitmap, 1f)
+        }
         synchronized(lock) {
             return try {
-                engine.setImage(bitmap)
+                val dpi = (appContext.resources.displayMetrics.densityDpi * prepared.scale)
+                    .roundToInt().coerceIn(120, 1000)
+                engine.setVariable("user_defined_dpi", dpi.toString())
+                engine.setVariable("preserve_interword_spaces", "1")
+                engine.setImage(prepared.bitmap)
                 // Dispara el reconocimiento (sin esto el iterador aún no tiene resultados).
                 engine.getHOCRText(0)
                 val iterator = engine.resultIterator ?: return emptyList()
                 val out = ArrayList<ScreenNode>()
+                val maxW = bitmap.width
+                val maxH = bitmap.height
                 try {
                     do {
                         val text = iterator.getUTF8Text(TessBaseAPI.PageIteratorLevel.RIL_WORD)
@@ -117,10 +136,20 @@ class OcrEngine(context: Context) {
                         if (text.none { it.isLetterOrDigit() }) continue
                         val conf = iterator.confidence(TessBaseAPI.PageIteratorLevel.RIL_WORD)
                         if (conf < MIN_CONFIDENCE) continue
-                        val rect = iterator.getBoundingRect(TessBaseAPI.PageIteratorLevel.RIL_WORD)
-                        if (rect.width() >= 2 && rect.height() >= 2) {
-                            out += ScreenNode(text = text, bounds = rect)
-                        }
+                        val raw = iterator.getBoundingRect(TessBaseAPI.PageIteratorLevel.RIL_WORD)
+                        if (raw.width() < 3 || raw.height() < 3) continue
+                        if (raw.width() > prepared.bitmap.width * 0.95f) continue
+                        if (raw.width().toFloat() / raw.height().coerceAtLeast(1) > 35f) continue
+                        val rect = Rect(
+                            (raw.left / prepared.scale).roundToInt().coerceIn(0, maxW - 1),
+                            (raw.top / prepared.scale).roundToInt().coerceIn(0, maxH - 1),
+                            (raw.right / prepared.scale).roundToInt().coerceIn(1, maxW),
+                            (raw.bottom / prepared.scale).roundToInt().coerceIn(1, maxH),
+                        )
+                        if (rect.width() < 8 || rect.height() < 11) continue
+                        if (rect.width().toLong() * rect.height() < 110L) continue
+                        if (text.length > 64 && text.none { it.isWhitespace() }) continue
+                        out += ScreenNode(text = text, bounds = rect)
                     } while (iterator.next(TessBaseAPI.PageIteratorLevel.RIL_WORD))
                 } finally {
                     iterator.delete()
@@ -130,8 +159,58 @@ class OcrEngine(context: Context) {
                 emptyList()
             } finally {
                 runCatching { engine.clear() }
+                if (prepared.bitmap !== bitmap) runCatching { prepared.bitmap.recycle() }
             }
         }
+    }
+
+    private data class Prepared(val bitmap: Bitmap, val scale: Float)
+
+    /** Escala, pasa a gris e invierte si la captura es de tema oscuro. */
+    private fun prepareBitmap(source: Bitmap): Prepared {
+        val scale = when {
+            source.width < 1300 -> 1.35f
+            source.width < 1700 -> 1.2f
+            else -> 1f
+        }
+        val w = (source.width * scale).roundToInt().coerceAtLeast(1)
+        val h = (source.height * scale).roundToInt().coerceAtLeast(1)
+        val scaled = if (scale == 1f) {
+            source.copy(Bitmap.Config.ARGB_8888, false)
+        } else {
+            Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { dst ->
+                val canvas = Canvas(dst)
+                canvas.drawBitmap(
+                    source,
+                    null,
+                    android.graphics.RectF(0f, 0f, w.toFloat(), h.toFloat()),
+                    Paint(Paint.FILTER_BITMAP_FLAG),
+                )
+            }
+        }
+        val pixels = IntArray(w * h)
+        scaled.getPixels(pixels, 0, w, 0, 0, w, h)
+        var sum = 0L
+        val step = 7
+        var count = 0
+        var i = 0
+        while (i < pixels.size) {
+            val c = pixels[i]
+            val lum = ((c shr 16 and 0xFF) * 77 + (c shr 8 and 0xFF) * 150 + (c and 0xFF) * 29) shr 8
+            sum += lum
+            count++
+            i += step
+        }
+        val avg = if (count > 0) sum / count else 128L
+        val invert = avg < 118L
+        for (idx in pixels.indices) {
+            val c = pixels[idx]
+            val lum = ((c shr 16 and 0xFF) * 77 + (c shr 8 and 0xFF) * 150 + (c and 0xFF) * 29) shr 8
+            val g = if (invert) 255 - lum else lum
+            pixels[idx] = (0xFF shl 24) or (g shl 16) or (g shl 8) or g
+        }
+        scaled.setPixels(pixels, 0, w, 0, 0, w, h)
+        return Prepared(scaled, scale)
     }
 
     fun release() {
@@ -144,6 +223,6 @@ class OcrEngine(context: Context) {
     }
 
     private companion object {
-        const val MIN_CONFIDENCE = 35f
+        const val MIN_CONFIDENCE = 55f
     }
 }

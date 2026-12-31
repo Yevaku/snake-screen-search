@@ -8,6 +8,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.ServiceInfo
 import android.graphics.PixelFormat
 import android.net.Uri
@@ -36,7 +37,9 @@ import com.snakescreensearch.ocr.OcrEngine
 import com.snakescreensearch.overlay.ui.CapsuleBubble
 import com.snakescreensearch.overlay.ui.SnapshotOverlay
 import com.snakescreensearch.prefs.SssPreferences
-import com.snakescreensearch.translation.LocalTranslator
+import com.snakescreensearch.search.ImageProvider
+import com.snakescreensearch.search.SearchProvider
+import com.snakescreensearch.translation.TranslationClient
 import com.snakescreensearch.ui.theme.SssTheme
 import java.io.File
 import java.util.concurrent.Executors
@@ -56,7 +59,6 @@ class OverlayService : Service() {
     private lateinit var lifecycleOwner: OverlayLifecycleOwner
     private lateinit var capsuleState: CapsuleState
     private val snapshotState = SnapshotState()
-    private val translator = LocalTranslator()
     private val ocrEngine by lazy { OcrEngine(this) }
     private val ocrExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "sss-ocr").apply { isDaemon = true }
@@ -218,10 +220,11 @@ class OverlayService : Service() {
         snapshotState.provider = prefs.searchProvider
         snapshotState.imageProvider = prefs.imageProvider
         snapshotState.ocrLanguage = prefs.ocrLanguage
+        snapshotState.translationSource = prefs.translationSource
         snapshotState.translationTarget = prefs.translationTarget
         capsuleState.expanded = true
-        // Retiramos la ventana de la cápsula (no basta con GONE: el compositor
-        // puede conservar su último fotograma y colarla en la captura).
+        // Retiramos la ventana de la cápsula y la zona de gestos (no basta con GONE:
+        // el compositor puede conservar su último fotograma y colarlo en la captura).
         removeCapsuleWindow()
 
         if (acc == null) {
@@ -291,6 +294,9 @@ class OverlayService : Service() {
             PixelFormat.TRANSLUCENT,
         )
         params.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
+        // Bloquea la orientación en la posición original de la captura para que
+        // el overlay y las coordenadas OCR no se deformen al girar el dispositivo.
+        params.screenOrientation = ActivityInfo.SCREEN_ORIENTATION_LOCKED
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             params.layoutInDisplayCutoutMode =
                 WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
@@ -310,18 +316,21 @@ class OverlayService : Service() {
                         position = capsuleState.position,
                         onClose = { exitSnapshotMode() },
                         onCopy = { text -> copyToClipboard(text) },
-                        onTranslate = { text ->
-                            translator.translate(text, snapshotState.translationTarget)
+                        onTranslate = { text, source, target ->
+                            TranslationClient.translate(text, source, target)
                         },
-                        onOpenTextSearch = { text -> searchOnWeb(text) },
-                        onOpenImageSearch = { text -> searchImageOnWeb(text) },
+                        onOpenTextSearch = { text, provider -> searchOnWeb(text, provider) },
+                        onOpenImageSearch = { text, provider -> searchImageOnWeb(text, provider) },
                         onOpenResultUrl = { url -> openUrl(url) },
                         onRecordHistory = { type, query -> prefs.addHistory(type, query) },
                         onShareImage = { shareImageSelection() },
-                        onCycleProvider = {
-                            val next = snapshotState.provider.next()
-                            snapshotState.provider = next
-                            prefs.searchProvider = next
+                        onTextProviderChange = { provider ->
+                            snapshotState.provider = provider
+                            prefs.searchProvider = provider
+                        },
+                        onImageProviderChange = { provider ->
+                            snapshotState.imageProvider = provider
+                            prefs.imageProvider = provider
                         },
                         onOcrLanguageChange = { language ->
                             snapshotState.ocrLanguage = language
@@ -330,6 +339,10 @@ class OverlayService : Service() {
                             if (!ocrEngine.isReady(tess)) {
                                 ocrExecutor.execute { runCatching { ocrEngine.warmUp(tess) } }
                             }
+                        },
+                        onTranslationSourceChange = { source ->
+                            snapshotState.translationSource = source
+                            prefs.translationSource = source
                         },
                         onTranslationTargetChange = { target ->
                             snapshotState.translationTarget = target
@@ -394,19 +407,16 @@ class OverlayService : Service() {
         Toast.makeText(this, "Texto copiado", Toast.LENGTH_SHORT).show()
     }
 
-    private fun searchOnWeb(text: String) {
+    private fun searchOnWeb(text: String, provider: SearchProvider) {
         // Único punto que usa internet, y solo cuando el usuario pulsa Buscar.
-        val provider = snapshotState.provider
         val url = provider.textSearchUrl(text)
         prefs.addHistory(provider.label, text)
         openUrl(url)
     }
 
-    private fun searchImageOnWeb(text: String) {
+    private fun searchImageOnWeb(text: String, provider: ImageProvider) {
         val clean = text.trim()
-        if (clean.isEmpty()) return
-        val provider = snapshotState.imageProvider
-        prefs.addHistory("Imágenes · ${provider.label}", clean)
+        prefs.addHistory("Imágenes · ${provider.label}", clean.ifBlank { "imagen" })
         openUrl(provider.imageSearchUrl(clean))
     }
 

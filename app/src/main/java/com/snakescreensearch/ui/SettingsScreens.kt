@@ -115,12 +115,12 @@ import com.snakescreensearch.ui.theme.rememberReducedMotion
 import kotlin.math.roundToInt
 
 enum class SettingsCategory(val title: String, val description: String) {
-    ACTIVATION("Activación y cápsula", "Cápsula, permisos, posición y atajos de Inicio o gestos"),
+    ACTIVATION("Activación y cápsula", "Cápsula, permisos y atajos"),
     SEARCH("Búsqueda", "Proveedores de texto e imágenes"),
-    LANGUAGES("Idiomas", "OCR local y traducción en pantalla"),
-    APPEARANCE("Apariencia", "Tema claro, oscuro o del sistema"),
-    HISTORY("Historial local", "Búsquedas guardadas solo en este dispositivo"),
-    ABOUT("Acerca de SSS", "Versión, privacidad e introducción"),
+    LANGUAGES("Idiomas", "OCR y traducción"),
+    APPEARANCE("Apariencia", "Tema de la app"),
+    HISTORY("Historial local", "Búsquedas guardadas"),
+    ABOUT("Acerca de SSS", "Versión e introducción"),
 }
 
 private data class CategoryVisuals(
@@ -414,7 +414,7 @@ private fun SettingsHome(
                     fontWeight = FontWeight.Bold,
                 )
                 Text(
-                    text = "OCR y búsqueda local, 100 % privado",
+                    text = "OCR y búsqueda local",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -437,13 +437,9 @@ private fun SettingsHome(
                     )
                     Text(
                         text = if (active) {
-                            if (floatingVisible) {
-                                "Mantén pulsada la cápsula o usa Inicio / gestos"
-                            } else {
-                                "Atajo de inicio / gestos activo · botón flotante oculto"
-                            }
+                            if (floatingVisible) "Cápsula + Inicio / gestos" else "Solo atajo de inicio / gestos"
                         } else {
-                            "Cápsula flotante, atajo de asistente y OCR local"
+                            "Cápsula, atajo de asistente y OCR local"
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -488,7 +484,7 @@ private fun SettingsHome(
                             text = if (overlayEnabled) {
                                 "Posición ${position.label.lowercase()} · ${holdTimeMs} ms"
                             } else {
-                                "Puedes activarlo o usar el atajo de asistente"
+                                "Activa la cápsula o usa el atajo"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -569,7 +565,7 @@ private fun SettingsHome(
         }
 
         Text(
-            text = "Sin telemetría · Sin servicios de Google · Todo el procesamiento es local",
+            text = "Sin telemetría · 100 % local",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
@@ -816,9 +812,9 @@ private fun ActivationDetail(
                     )
                     Text(
                         text = if (overlayEnabled) {
-                            "Mantén pulsada la cápsula durante $holdTimeMs ms"
+                            "Mantén pulsada la cápsula $holdTimeMs ms"
                         } else {
-                            "Activa la cápsula para congelar y buscar en pantalla"
+                            "Activa la cápsula"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -865,12 +861,6 @@ private fun ActivationDetail(
                 onCheckedChange = onFloatingToggle,
             )
         }
-        Text(
-            text = "Si lo ocultas, SSS sigue activándose con el botón de inicio o el gesto " +
-                "de asistente (y con la tecla Assist si tu dispositivo la tiene).",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
         if (!floatingVisible) {
             StatusPill(
                 text = if (isAssistant) "Atajo de asistente listo" else "Configura el asistente para activar SSS",
@@ -907,11 +897,6 @@ private fun ActivationDetail(
             onSelected = onPositionChange,
             modifier = Modifier.fillMaxWidth(),
             softWrap = false,
-        )
-        Text(
-            text = "En los bordes laterales la cápsula se coloca a media altura; arriba y abajo respeta las barras del sistema.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 
@@ -965,11 +950,6 @@ private fun ActivationDetail(
             }
         }
         Slider(state = sliderState)
-        Text(
-            text = "Suelta el deslizador para aplicar el cambio en la cápsula.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
     }
 
     SettingCard(
@@ -980,13 +960,6 @@ private fun ActivationDetail(
         accentContainer = MaterialTheme.colorScheme.primaryContainer,
         accentContent = MaterialTheme.colorScheme.onPrimaryContainer,
     ) {
-        Text(
-            text = "Al elegir SSS como app de asistente, puedes activar la captura con la " +
-                "pulsación larga del botón de inicio (navegación por botones) o con el gesto " +
-                "de asistente (deslizar desde la esquina inferior con gestos).",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
         StatusPill(
             text = if (isAssistant) "Asistente digital configurado" else "Asistente no configurado",
             ok = isAssistant,
@@ -1005,6 +978,7 @@ private fun ActivationDetail(
             }
         }
         AssistHintRowLocal(Icons.Rounded.Home, "Botón de inicio", "Mantén pulsado Inicio")
+        AssistHintRowLocal(Icons.Rounded.Gesture, "Barra de gestos", "Mantén pulsada la barra")
         AssistHintRowLocal(Icons.Rounded.Gesture, "Gesto de asistente", "Desliza desde la esquina inferior")
     }
 
@@ -1126,12 +1100,6 @@ private fun SearchDetail(
             onSelected = onProviderChange,
             modifier = Modifier.fillMaxWidth(),
         )
-        Text(
-            text = "También puedes cambiar el proveedor tocando la insignia de la cápsula base. " +
-                "Los resultados se expanden dentro de la cápsula.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
     }
 
     SettingCard(
@@ -1149,30 +1117,8 @@ private fun SearchDetail(
             onSelected = onImageProviderChange,
             modifier = Modifier.fillMaxWidth(),
         )
-        Text(
-            text = "Los resultados se muestran en la cápsula expandida; tocar un resultado o " +
-                "«Abrir en…» lo abre en el navegador.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
     }
 
-    SettingCard(
-        icon = Icons.Rounded.Lock,
-        title = "Privacidad de red",
-        subtitle = "Sin cuentas, sin telemetría y sin intermediarios",
-        polygon = MaterialShapes.Sunny,
-        accentContainer = MaterialTheme.colorScheme.primaryContainer,
-        accentContent = MaterialTheme.colorScheme.onPrimaryContainer,
-    ) {
-        Text(
-            text = "SSS solo se conecta a internet cuando pulsas Buscar o Buscar imagen. " +
-                "La consulta se envía directamente al proveedor que elijas; el resto del " +
-                "tiempo la app funciona sin conexión.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
 }
 
 @Composable
@@ -1190,13 +1136,6 @@ private fun LanguagesDetail(
         accentContainer = MaterialTheme.colorScheme.primaryContainer,
         accentContent = MaterialTheme.colorScheme.onPrimaryContainer,
     ) {
-        Text(
-            text = "Se usa por defecto para OCR y traducción cuando aún no has elegido otro " +
-                "idioma. Tus cambios manuales se guardan y también están disponibles en el " +
-                "menú de idiomas de la cápsula.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
     }
 
     SettingCard(
@@ -1219,11 +1158,6 @@ private fun LanguagesDetail(
                 )
             }
         }
-        Text(
-            text = "Se aplica a la próxima captura. El cambio también está disponible en la cápsula base.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
     }
 
     SettingCard(
@@ -1246,12 +1180,6 @@ private fun LanguagesDetail(
                 )
             }
         }
-        Text(
-            text = "Traducción local offline (ES↔EN). «Automático» invierte el sentido según el " +
-                "idioma detectado; «Español» o «Inglés» fijan el idioma de destino.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
     }
 }
 
@@ -1275,30 +1203,8 @@ private fun AppearanceDetail(
             onSelected = onThemeModeChange,
             modifier = Modifier.fillMaxWidth(),
         )
-        Text(
-            text = "El modo captura usa siempre fondo oscuro para no alterar la pantalla.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
     }
 
-    SettingCard(
-        icon = Icons.Rounded.AutoAwesome,
-        title = "Material 3 Expressive",
-        subtitle = "Formas, movimiento y tipografía adaptativa",
-        polygon = MaterialShapes.Burst,
-        accentContainer = MaterialTheme.colorScheme.primaryContainer,
-        accentContent = MaterialTheme.colorScheme.onPrimaryContainer,
-    ) {
-        Text(
-            text = "SSS usa MaterialExpressiveTheme, esquemas de movimiento expresivos, formas " +
-                "Material (Cookie, Sunny, Clover, Burst…), botones agrupados y transiciones " +
-                "compartidas. Si desactivas las animaciones del sistema, se respeta el modo " +
-                "de movimiento reducido.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
 }
 
 @Composable
@@ -1316,8 +1222,7 @@ private fun HistoryDetail(
             accentContent = MaterialTheme.colorScheme.onTertiaryContainer,
         ) {
             Text(
-                text = "Cuando busques texto o imágenes desde la cápsula, aparecerán aquí. " +
-                    "Puedes borrar el historial en cualquier momento.",
+                text = "Aún no hay búsquedas.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -1427,12 +1332,6 @@ private fun AboutDetail(
                 )
             }
         }
-        Text(
-            text = "Busca, traduce y copia texto de cualquier pantalla con OCR local y " +
-                "búsqueda explícita. Sin telemetría, sin cuentas y sin servicios de Google.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
     }
 
     SettingCard(
@@ -1462,9 +1361,7 @@ private fun AboutDetail(
         accentContent = MaterialTheme.colorScheme.onTertiaryContainer,
     ) {
         Text(
-            text = "OCR: Tesseract4Android + tessdata_fast (Apache 2.0, 7 idiomas) · " +
-                "Interfaz: Jetpack Compose + Material 3 Expressive · " +
-                "Sin servicios de Google.",
+            text = "Tesseract4Android (Apache 2.0) · Jetpack Compose · Material 3 Expressive",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

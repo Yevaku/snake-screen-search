@@ -5,6 +5,7 @@ import com.snakescreensearch.ocr.OcrLanguage
 import com.snakescreensearch.overlay.CapsulePosition
 import com.snakescreensearch.search.ImageProvider
 import com.snakescreensearch.search.SearchProvider
+import com.snakescreensearch.translation.TranslationSource
 import com.snakescreensearch.translation.TranslationTarget
 import com.snakescreensearch.ui.theme.ThemeMode
 import org.json.JSONArray
@@ -35,8 +36,8 @@ class SssPreferences(context: Context) {
 
     var capsulePosition: CapsulePosition
         get() {
-            val name = prefs.getString(KEY_POSITION, null) ?: return CapsulePosition.RIGHT
-            return runCatching { CapsulePosition.valueOf(name) }.getOrDefault(CapsulePosition.RIGHT)
+            val name = prefs.getString(KEY_POSITION, null) ?: return CapsulePosition.BOTTOM
+            return runCatching { CapsulePosition.valueOf(name) }.getOrDefault(CapsulePosition.BOTTOM)
         }
         set(value) = prefs.edit().putString(KEY_POSITION, value.name).apply()
 
@@ -60,6 +61,10 @@ class SssPreferences(context: Context) {
             OcrLanguage.defaultForLocale(),
         )
         set(value) = prefs.edit().putString(KEY_OCR_LANGUAGE, value.name).apply()
+
+    var translationSource: TranslationSource
+        get() = TranslationSource.fromName(prefs.getString(KEY_TRANSLATION_SOURCE, null))
+        set(value) = prefs.edit().putString(KEY_TRANSLATION_SOURCE, value.name).apply()
 
     var translationTarget: TranslationTarget
         get() = TranslationTarget.fromName(
@@ -126,6 +131,7 @@ class SssPreferences(context: Context) {
         private const val KEY_PROVIDER = "search_provider"
         private const val KEY_IMAGE_PROVIDER = "image_provider"
         private const val KEY_OCR_LANGUAGE = "ocr_language"
+        private const val KEY_TRANSLATION_SOURCE = "translation_source"
         private const val KEY_TRANSLATION_TARGET = "translation_target"
         private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_ONBOARDING_DONE = "onboarding_done"

@@ -104,3 +104,18 @@ adb -s R58T31BZZ6B exec-out screencap -p > "docs/shots/verify_selection.png"
 - Ajustes por categorías: inicio, Activación, Búsqueda, Idiomas, Apariencia, Historial y Acerca de; persistencia comprobada.
 - `KEYCODE_ASSIST` / sesión de voz abre el modo captura con SSS como asistente; también funciona con el botón flotante oculto y con SSS desactivado (servicio bajo demanda).
 - Capturas en `docs/shots/`: `verify_onboarding_0.png`, `verify_onboarding_final.png`, `verify_settings_cards.png`, `verify_activation_category.png`, `verify_languages_category.png`, `verify_floating_hidden.png`, `verify_assistant_settings.png`.
+
+## 13. Precisión OCR, traducción y nueva cápsula (fase 2)
+
+- **OCR (`OcrEngine.kt`)**: modelos `tessdata_best` para `eng`/`spa` (fast para el resto), preprocesado a gris con inversión automática en tema oscuro, escala 1.35× en pantallas < 1300 px, confianza mínima 55 y descarte de cajas ruidosas (<8×11 px o área <110 px²). Se elimina el filtro de línea que provocaba resultados vacíos.
+- **Selección nativa (`SnapshotState.kt`, `SnapshotOverlay.kt`)**: selección por rango en orden de lectura con resaltado y asas estilo Android arrastrables; el lazo sobre texto selecciona palabras y el lazo sin texto crea un `ImageSelection` rectangular con 4 asas (`ResizeHandle`) y recorte real.
+- **Traducción (`TranslationClient.kt`, `SnapshotState.kt`)**: bloques por línea/columna con separación por huecos; `layoutPatch` mide con `TextMeasurer` y ajusta la fuente al rectángulo original (binary-ish shrink), centrado vertical; fondo muestreado. Traducción asíncrona con `Semaphore(4)`, indicador `LoadingIndicator` en la cápsula y recálculo al terminar el OCR (`nodesVersion`). Modo traducción en cápsula: `origen → destino` con `DropdownMenu` verticales y botón Traducir para salir.
+- **Cápsula (`SearchCapsule`)**: sin icono de idiomas inicial; insignia de proveedor abre `DropdownMenu` vertical (texto o imagen según `searchMode`); al buscar imagen cambia a proveedores de imagen. Resultados en panel grande con pestañas Todo/Imágenes/Web (`SearchResultsPanel`, `ImageResultsGrid`).
+- **Proveedores (`SearchProvider.kt`, `SearchClient.kt`)**: texto DDG, Wikipedia, Bing, Brave, Mojeek; imágenes DDG, Bing, Yandex, Openverse, Wikimedia; Yandex admite subida del recorte (`searchYandexByImage`) y búsqueda inversa. `ImageProvider.supportsImageUpload` indica la capacidad.
+- **Activación por barra de gestos (`SssAccessibilityService.kt`, `GestureBarTouchView.kt`)**: ventana transparente `TYPE_ACCESSIBILITY_OVERLAY` sobre la barra de gestos solo en navegación por gestos; pulsación larga → `OverlayService.requestSnapshot`; deslizar arriba → `GLOBAL_ACTION_HOME/RECENTS`. Verificado en SM-A525M.
+- **Captura**: `WindowManager.LayoutParams.screenOrientation = SCREEN_ORIENTATION_LOCKED` en la ventana de snapshot; apertura/cierre con `scaleIn/scaleOut` desde el origen de `CapsulePosition`; por defecto cápsula `BOTTOM`.
+- **Textos**: se eliminaron párrafos explicativos redundantes en onboarding y ajustes.
+
+### Verificación (SM-A525M, usuario 11)
+- OCR y selección con asas; recuadro redimensionable y búsqueda inversa Yandex; panel grande con pestañas y miniaturas; selector vertical de proveedores de texto/imagen; modo traducción con listas origen/destino; pulsación larga y swipe de la barra de gestos.
+- Capturas nuevas: `verify_capsule_providers.png`, `verify_image_providers.png`, `verify_image_rect.png`, `verify_image_crop_search.png`, `verify_results_tabs.png`, `verify_translation_mode.png`, `verify_translation_inline.png`, `verify_native_selection.png`.
