@@ -18,6 +18,8 @@ import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
+import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.compose.ui.platform.ComposeView
@@ -261,13 +263,22 @@ class OverlayService : Service() {
 
     private fun showSnapshotWindow() {
         if (snapshotView != null) return
+        // En Android 11+ las barras del sistema se ocultan con WindowInsetsController;
+        // FLAG_FULLSCREEN solo se usa como respaldo en versiones anteriores.
+        val baseFlags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+        val flags = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            @Suppress("DEPRECATION")
+            val fullscreenFlag = WindowManager.LayoutParams.FLAG_FULLSCREEN
+            baseFlags or fullscreenFlag
+        } else {
+            baseFlags
+        }
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_FULLSCREEN or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            flags,
             PixelFormat.TRANSLUCENT,
         )
         params.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
@@ -309,6 +320,15 @@ class OverlayService : Service() {
         }
         snapshotView = view
         windowManager.addView(view, params)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            view.post {
+                view.windowInsetsController?.let { controller ->
+                    controller.systemBarsBehavior =
+                        WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    controller.hide(WindowInsets.Type.systemBars())
+                }
+            }
+        }
     }
 
     private fun removeCapsuleWindow() {

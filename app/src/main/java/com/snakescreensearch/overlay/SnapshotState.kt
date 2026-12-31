@@ -265,10 +265,14 @@ class SnapshotState {
             val b = item.first
             val line = lines.lastOrNull()
             val last = line?.lastOrNull()?.first
-            val sameLine = last != null &&
+            if (line != null && last != null &&
                 abs(((last.top + last.bottom) / 2f) - ((b.top + b.bottom) / 2f)) <
                 maxOf(last.height(), b.height()).coerceAtLeast(1) * 0.7f
-            if (sameLine && line != null) line.add(item) else lines.add(mutableListOf(item))
+            ) {
+                line.add(item)
+            } else {
+                lines.add(mutableListOf(item))
+            }
         }
         return lines.map { line ->
             val ordered = line.sortedBy { it.first.left }

@@ -2,6 +2,7 @@ package com.snakescreensearch.overlay.ui
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -12,8 +13,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
@@ -22,20 +24,22 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
 import com.snakescreensearch.overlay.CapsuleState
+import com.snakescreensearch.ui.theme.rememberReducedMotion
 import kotlinx.coroutines.launch
 
 /**
  * Burbuja flotante de SSS.
  *
- * Mantener pulsado durante [CapsuleState.holdTimeMs] (con anillo de progreso)
+ * Mantener pulsado durante [CapsuleState.holdTimeMs] (con indicador expresivo)
  * invoca [onActivate], que congela la pantalla y abre el modo captura.
  */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun CapsuleBubble(
     state: CapsuleState,
@@ -43,13 +47,20 @@ fun CapsuleBubble(
 ) {
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
+    val reducedMotion = rememberReducedMotion()
+    val fastSpatial = MaterialTheme.motionScheme.fastSpatialSpec<Float>()
     val progress = remember { Animatable(0f) }
+    val scale = remember { Animatable(1f) }
 
     Surface(
         shape = RoundedCornerShape(50),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         tonalElevation = 3.dp,
         shadowElevation = 6.dp,
+        modifier = Modifier.graphicsLayer {
+            scaleX = scale.value
+            scaleY = scale.value
+        },
     ) {
         Box(
             contentAlignment = Alignment.Center,
@@ -58,9 +69,15 @@ fun CapsuleBubble(
                 .size(52.dp)
                 .clip(CircleShape)
                 .background(MaterialTheme.colorScheme.primaryContainer)
-                .pointerInput(state.holdTimeMs) {
+                .pointerInput(state.holdTimeMs, reducedMotion) {
                     detectTapGestures(
                         onPress = {
+                            scope.launch {
+                                scale.animateTo(
+                                    targetValue = 0.9f,
+                                    animationSpec = if (reducedMotion) snap() else fastSpatial,
+                                )
+                            }
                             val job = scope.launch {
                                 progress.animateTo(
                                     targetValue = 1f,
@@ -71,12 +88,28 @@ fun CapsuleBubble(
                                 )
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 progress.snapTo(0f)
+                                if (!reducedMotion) {
+                                    scale.animateTo(1.06f, fastSpatial)
+                                    scale.animateTo(1f, fastSpatial)
+                                } else {
+                                    scale.snapTo(1f)
+                                }
                                 onActivate()
                             }
                             tryAwaitRelease()
                             if (job.isActive) {
                                 job.cancel()
-                                scope.launch { progress.animateTo(0f, tween(150)) }
+                                scope.launch {
+                                    progress.animateTo(0f, if (reducedMotion) snap() else tween(150))
+                                }
+                                scope.launch {
+                                    if (!reducedMotion) {
+                                        scale.animateTo(1.06f, fastSpatial)
+                                        scale.animateTo(1f, fastSpatial)
+                                    } else {
+                                        scale.snapTo(1f)
+                                    }
+                                }
                             }
                         },
                     )
@@ -89,12 +122,10 @@ fun CapsuleBubble(
                 modifier = Modifier.size(26.dp),
             )
             if (progress.value > 0f) {
-                CircularProgressIndicator(
+                LoadingIndicator(
                     progress = { progress.value },
                     modifier = Modifier.matchParentSize(),
-                    strokeWidth = 3.dp,
                     color = MaterialTheme.colorScheme.primary,
-                    trackColor = Color.Transparent,
                 )
             }
         }

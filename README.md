@@ -56,7 +56,7 @@ La descarga de Tesseract4Android requiere acceso a JitPack la primera vez (`sett
 
 ## Arquitectura
 
-- **Kotlin + Jetpack Compose + Material 3** con colores dinámicos (Material You).
+- **Kotlin + Jetpack Compose + Material 3 Expressive** con colores dinámicos (Material You), movimiento expresivo y soporte de animaciones reducidas.
 - **OverlayService**: ventana `TYPE_APPLICATION_OVERLAY` para la cápsula y el modo captura; OCR en hilo dedicado.
 - **SssAccessibilityService**: captura de pantalla (`takeScreenshot`, API 30+) y lectura de nodos como respaldo mientras termina el OCR.
 - **OcrEngine**: Tesseract4Android (Apache 2.0) con `tessdata_fast` en `assets/tessdata` (`spa`, `eng`, `fra`, `deu`, `por`, `ita`, `rus`), PSM sparse text y filtro de confianza.

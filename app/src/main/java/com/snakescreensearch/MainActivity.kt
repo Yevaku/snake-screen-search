@@ -12,33 +12,58 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonGroup
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.ToggleButton
+import androidx.compose.material3.ToggleButtonDefaults
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
@@ -69,6 +94,7 @@ import com.snakescreensearch.search.SearchProvider
 import com.snakescreensearch.translation.TranslationTarget
 import com.snakescreensearch.ui.theme.SssTheme
 import com.snakescreensearch.ui.theme.ThemeMode
+import com.snakescreensearch.ui.theme.rememberReducedMotion
 import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
@@ -148,12 +174,14 @@ private fun MainScreen(
 
 // ------------------------------------------------------------------ onboarding
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun OnboardingScreen(
     prefs: SssPreferences,
     onFinish: () -> Unit,
 ) {
     val context = LocalContext.current
+    val reducedMotion = rememberReducedMotion()
     var step by remember { mutableIntStateOf(0) }
     var overlayOk by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
     var accessibilityOk by remember { mutableStateOf(isAccessibilityEnabled(context)) }
@@ -173,6 +201,7 @@ private fun OnboardingScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .safeDrawingPadding()
             .verticalScroll(rememberScrollState())
             .padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -187,7 +216,25 @@ private fun OnboardingScreen(
             TextButton(onClick = onFinish) { Text("Saltar") }
         }
 
-        when (step) {
+        val spatialSpec = MaterialTheme.motionScheme.defaultSpatialSpec<IntOffset>()
+        val effectsSpec = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
+        AnimatedContent(
+            targetState = step,
+            transitionSpec = {
+                if (reducedMotion) {
+                    EnterTransition.None togetherWith ExitTransition.None
+                } else {
+                    val forward = targetState > initialState
+                    (slideInHorizontally(spatialSpec) { if (forward) it / 3 else -it / 3 } + fadeIn(effectsSpec))
+                        .togetherWith(
+                            slideOutHorizontally(spatialSpec) { if (forward) -it / 3 else it / 3 } + fadeOut(effectsSpec),
+                        )
+                }
+            },
+            label = "onboarding_step",
+        ) { currentStep ->
+            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                when (currentStep) {
             0 -> {
                 Text("Bienvenido", style = MaterialTheme.typography.titleLarge)
                 Text(
@@ -286,6 +333,8 @@ private fun OnboardingScreen(
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("Activar SSS") }
             }
+                }
+            }
         }
 
         Text(
@@ -298,7 +347,7 @@ private fun OnboardingScreen(
 
 // -------------------------------------------------------------------- ajustes
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun SettingsScreen(
     prefs: SssPreferences,
@@ -351,6 +400,7 @@ private fun SettingsScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .safeDrawingPadding()
             .verticalScroll(rememberScrollState())
             .padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -470,41 +520,41 @@ private fun SettingsScreen(
 
         // Posición de la cápsula
         Text("Posición de la cápsula", style = MaterialTheme.typography.titleMedium)
-        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-            CapsulePosition.entries.forEachIndexed { index, option ->
-                SegmentedButton(
-                    selected = position == option,
-                    onClick = {
-                        position = option
-                        prefs.capsulePosition = option
-                        if (overlayEnabled) OverlayService.refresh(context)
-                    },
-                    shape = SegmentedButtonDefaults.itemShape(
-                        index = index,
-                        count = CapsulePosition.entries.size,
-                    ),
-                ) {
-                    Text(option.label)
-                }
-            }
-        }
+        ExpressiveChoiceGroup(
+            options = CapsulePosition.entries,
+            selected = position,
+            label = { it.label },
+            onSelected = { option ->
+                position = option
+                prefs.capsulePosition = option
+                if (overlayEnabled) OverlayService.refresh(context)
+            },
+            modifier = Modifier.fillMaxWidth(),
+            softWrap = false,
+        )
 
         // Tiempo de pulsación
+        val holdSliderState = remember {
+            SliderState(
+                value = holdTimeMs.toFloat(),
+                valueRange = SssPreferences.MIN_HOLD_TIME_MS.toFloat()..SssPreferences.MAX_HOLD_TIME_MS.toFloat(),
+                onValueChangeFinished = {
+                    val snapped = (holdTimeMs / 50) * 50
+                    holdTimeMs = snapped
+                    prefs.holdTimeMs = snapped
+                    if (overlayEnabled) OverlayService.refresh(context)
+                },
+            )
+        }
+        val displayHoldTimeMs = holdSliderState.value.roundToInt()
+        if (displayHoldTimeMs != holdTimeMs) {
+            holdTimeMs = displayHoldTimeMs
+        }
         Text(
             text = "Tiempo de pulsación: $holdTimeMs ms",
             style = MaterialTheme.typography.titleMedium,
         )
-        Slider(
-            value = holdTimeMs.toFloat(),
-            onValueChange = { holdTimeMs = it.roundToInt() },
-            onValueChangeFinished = {
-                val snapped = (holdTimeMs / 50) * 50
-                holdTimeMs = snapped
-                prefs.holdTimeMs = snapped
-                if (overlayEnabled) OverlayService.refresh(context)
-            },
-            valueRange = SssPreferences.MIN_HOLD_TIME_MS.toFloat()..SssPreferences.MAX_HOLD_TIME_MS.toFloat(),
-        )
+        Slider(state = holdSliderState)
         Text(
             text = "Suelta el deslizador para aplicar el cambio en la cápsula.",
             style = MaterialTheme.typography.bodySmall,
@@ -513,23 +563,16 @@ private fun SettingsScreen(
 
         // Proveedor de búsqueda de texto
         Text("Proveedor de búsqueda", style = MaterialTheme.typography.titleMedium)
-        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-            SearchProvider.entries.forEachIndexed { index, option ->
-                SegmentedButton(
-                    selected = provider == option,
-                    onClick = {
-                        provider = option
-                        prefs.searchProvider = option
-                    },
-                    shape = SegmentedButtonDefaults.itemShape(
-                        index = index,
-                        count = SearchProvider.entries.size,
-                    ),
-                ) {
-                    Text(option.label)
-                }
-            }
-        }
+        ExpressiveChoiceGroup(
+            options = SearchProvider.entries,
+            selected = provider,
+            label = { it.label },
+            onSelected = { option ->
+                provider = option
+                prefs.searchProvider = option
+            },
+            modifier = Modifier.fillMaxWidth(),
+        )
         Text(
             text = "También puedes cambiar el proveedor tocando la insignia de la cápsula base.",
             style = MaterialTheme.typography.bodySmall,
@@ -540,13 +583,13 @@ private fun SettingsScreen(
         Text("Proveedor de imágenes", style = MaterialTheme.typography.titleMedium)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ImageProvider.entries.forEach { option ->
-                FilterChip(
+                ExpressiveFilterChip(
                     selected = imageProvider == option,
                     onClick = {
                         imageProvider = option
                         prefs.imageProvider = option
                     },
-                    label = { Text(option.label) },
+                    label = option.label,
                 )
             }
         }
@@ -561,14 +604,14 @@ private fun SettingsScreen(
         Text("OCR en el dispositivo", style = MaterialTheme.typography.bodyMedium)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OcrLanguage.entries.forEach { option ->
-                FilterChip(
+                ExpressiveFilterChip(
                     selected = ocrLanguage == option,
                     onClick = {
                         ocrLanguage = option
                         prefs.ocrLanguage = option
                         if (OverlayService.isRunning) OverlayService.refresh(context)
                     },
-                    label = { Text(option.label) },
+                    label = option.label,
                 )
             }
         }
@@ -580,13 +623,13 @@ private fun SettingsScreen(
         Text("Traducir hacia", style = MaterialTheme.typography.bodyMedium)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             TranslationTarget.entries.forEach { option ->
-                FilterChip(
+                ExpressiveFilterChip(
                     selected = translationTarget == option,
                     onClick = {
                         translationTarget = option
                         prefs.translationTarget = option
                     },
-                    label = { Text(option.label) },
+                    label = option.label,
                 )
             }
         }
@@ -601,10 +644,10 @@ private fun SettingsScreen(
         Text("Apariencia de la app", style = MaterialTheme.typography.titleMedium)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ThemeMode.entries.forEach { option ->
-                FilterChip(
+                ExpressiveFilterChip(
                     selected = themeMode == option,
                     onClick = { onThemeModeChange(option) },
-                    label = { Text(option.label) },
+                    label = option.label,
                 )
             }
         }
@@ -646,18 +689,40 @@ private fun SettingsScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 } else {
-                    history.take(8).forEach { entry: HistoryEntry ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(
-                                text = entry.type,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                            Text(
-                                text = entry.query,
-                                style = MaterialTheme.typography.bodyMedium,
-                                maxLines = 1,
-                            )
+                    val items = history.take(8)
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        items.forEachIndexed { index, entry: HistoryEntry ->
+                            val topRadius = if (index == 0) 16.dp else 4.dp
+                            val bottomRadius = if (index == items.lastIndex) 16.dp else 4.dp
+                            Surface(
+                                shape = RoundedCornerShape(
+                                    topStart = topRadius,
+                                    topEnd = topRadius,
+                                    bottomStart = bottomRadius,
+                                    bottomEnd = bottomRadius,
+                                ),
+                                color = MaterialTheme.colorScheme.surfaceContainer,
+                            ) {
+                                ListItem(
+                                    colors = ListItemDefaults.colors(
+                                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                    ),
+                                    supportingContent = {
+                                        Text(
+                                            text = entry.type,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary,
+                                        )
+                                    },
+                                    headlineContent = {
+                                        Text(
+                                            text = entry.query,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            maxLines = 1,
+                                        )
+                                    },
+                                )
+                            }
                         }
                     }
                 }
@@ -697,4 +762,90 @@ private fun SettingsScreen(
 
         Spacer(modifier = Modifier.padding(4.dp))
     }
+}
+
+/**
+ * Grupo de opciones exclusivas con [ButtonGroup] expresivo: los botones se comprimen al
+ * pulsar y las opciones que no caben pasan a un menú desbordable.
+ */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun <T> ExpressiveChoiceGroup(
+    options: List<T>,
+    selected: T,
+    label: (T) -> String,
+    onSelected: (T) -> Unit,
+    modifier: Modifier = Modifier,
+    softWrap: Boolean = true,
+) {
+    ButtonGroup(
+        overflowIndicator = { menuState ->
+            IconButton(
+                onClick = { menuState.show() },
+                modifier = Modifier.size(40.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.MoreVert,
+                    contentDescription = "Más opciones",
+                )
+            }
+        },
+        modifier = modifier,
+    ) {
+        val groupScope = this
+        options.forEach { option ->
+            customItem(
+                buttonGroupContent = {
+                    val interactionSource = remember { MutableInteractionSource() }
+                    with(groupScope) {
+                        ToggleButton(
+                            checked = selected == option,
+                            onCheckedChange = { onSelected(option) },
+                            shapes = ToggleButtonDefaults.shapes(),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp),
+                            interactionSource = interactionSource,
+                            modifier = Modifier
+                                .weight(1f)
+                                .animateWidth(interactionSource),
+                        ) {
+                            Text(label(option), maxLines = 1, softWrap = softWrap)
+                        }
+                    }
+                },
+                menuContent = { menuState ->
+                    DropdownMenuItem(
+                        text = { Text(label(option)) },
+                        onClick = {
+                            onSelected(option)
+                            menuState.dismiss()
+                        },
+                    )
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun ExpressiveFilterChip(
+    selected: Boolean,
+    onClick: () -> Unit,
+    label: String,
+) {
+    FilterChip(
+        selected = selected,
+        onClick = onClick,
+        leadingIcon = if (selected) {
+            {
+                Icon(
+                    imageVector = Icons.Rounded.Check,
+                    contentDescription = null,
+                    modifier = Modifier.size(FilterChipDefaults.IconSize),
+                )
+            }
+        } else {
+            null
+        },
+        label = { Text(label) },
+    )
 }
