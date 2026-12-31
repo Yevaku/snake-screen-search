@@ -8,8 +8,8 @@
 
 ## Características
 
-- **Cápsula flotante**: burbuja siempre disponible en las 4 posiciones configurables (derecha, izquierda, arriba, abajo).
-- **Activación por pulsación sostenida** (600 ms por defecto, configurable) o botón Assist. Congela la pantalla al instante y trabaja sobre la captura estática.
+- **Cápsula flotante**: burbuja en las 4 posiciones configurables (derecha, izquierda, arriba, abajo). Se puede **ocultar el botón flotante** y dejar solo el atajo del asistente.
+- **Activación por pulsación sostenida** (600 ms por defecto, configurable), **botón de inicio / gesto de asistente** (eligiendo SSS como app de asistente digital) o botón Assist. Congela la pantalla al instante y trabaja sobre la captura estática.
 - **OCR 100 % local con Tesseract**: español, inglés, francés, alemán, portugués, italiano y ruso incluidos; palabras con rectángulos exactos y selección estilo navegador. El OCR se precalienta al arrancar el servicio.
 - **Selección por toque**: tocar una palabra la resalta (solo relleno) y muestra una cápsula de selección independiente con **Copiar · Buscar · Traducir**.
 - **Lazo (lasso) libre**:
@@ -18,9 +18,10 @@
 - **Traducción en la propia pantalla**: sustituye el texto original por parches del color de fondo (y color de texto) muestreados de la captura. Selección traducida por líneas; botón traducir general en la cápsula base.
 - **Búsqueda**:
   - Texto: DuckDuckGo y Wikipedia (cambio rápido desde la insignia de la cápsula base).
-  - Imágenes: DuckDuckGo Images, Yandex Images y Bing Images (se abren en el navegador, sin SDK propietario).
+  - Imágenes: DuckDuckGo Images, Yandex Images y Bing Images (resultados en miniatura dentro de la cápsula; al tocar se abren en el navegador, sin SDK propietario).
   - Recortes sin texto OCR: se comparten como PNG mediante el selector del sistema.
-- **Ajustes completos**: permisos, posición de cápsula, tiempo de pulsación, proveedores, idiomas de OCR, idioma destino de traducción, tema de la app, historial local (con borrado) y guía de inicio.
+- **Ajustes completos en tarjetas por categorías**: Activación y cápsula (incluye botón flotante y asistente), Búsqueda, Idiomas, Apariencia, Historial local y Acerca de. La introducción tiene 5 pasos con iconos demostrativos y botones Atrás/Siguiente fijos.
+- **Selector de idiomas en la cápsula** y detección del idioma del sistema para OCR y traducción por defecto.
 - **Privacidad**: sin telemetría, sin Google Services; el procesamiento (OCR y traducción) es local. Solo se usa internet cuando el usuario pulsa **Buscar** o **Buscar imagen**.
 
 ## Requisitos
@@ -43,9 +44,9 @@ La descarga de Tesseract4Android requiere acceso a JitPack la primera vez (`sett
 
 ## Uso
 
-1. Abre SSS y sigue la introducción (permisos de superposición y accesibilidad).
-2. Activa la cápsula flotante.
-3. Mantén pulsada la burbuja (o el botón Assist) para congelar la pantalla.
+1. Abre SSS y sigue la introducción (permisos de superposición y accesibilidad). Opcionalmente configura SSS como asistente digital (botón de inicio / gesto de asistente).
+2. Activa SSS. Puedes ocultar el **botón flotante** si prefieres usar solo el atajo de inicio/gestos.
+3. Mantén pulsada la burbuja, usa el botón de inicio/gesto de asistente o el botón Assist para congelar la pantalla.
 4. **Toca una palabra** para seleccionarla o **dibuja un lazo**:
    - lazo sobre texto → selección de varias palabras;
    - lazo sobre una imagen/zona → recorte para buscar o compartir.
@@ -56,9 +57,10 @@ La descarga de Tesseract4Android requiere acceso a JitPack la primera vez (`sett
 
 ## Arquitectura
 
-- **Kotlin + Jetpack Compose + Material 3 Expressive** con colores dinámicos (Material You), movimiento expresivo y soporte de animaciones reducidas.
-- **OverlayService**: ventana `TYPE_APPLICATION_OVERLAY` para la cápsula y el modo captura; OCR en hilo dedicado.
+- **Kotlin + Jetpack Compose + Material 3 Expressive** con colores dinámicos (Material You), `MaterialShapes`, `ButtonGroup`/`ToggleButton`, `LoadingIndicator`, movimiento expresivo y soporte de animaciones reducidas. Ajustes en tarjetas verticales por categorías y onboarding ilustrado.
+- **OverlayService**: ventana `TYPE_APPLICATION_OVERLAY` para la cápsula y el modo captura; OCR en hilo dedicado. Respeta el botón flotante oculto y se oculta mientras la interfaz propia de SSS está en primer plano.
 - **SssAccessibilityService**: captura de pantalla (`takeScreenshot`, API 30+) y lectura de nodos como respaldo mientras termina el OCR.
+- **Asistente del sistema (`assist/`)**: `SssVoiceInteractionService`, sesión y `SssAssistActivity` (ACTION_ASSIST) para activar SSS con la pulsación larga de Inicio o el gesto de asistente. Si el fabricante no permite solicitar el rol desde la app, se abre el selector de asistente digital del sistema.
 - **OcrEngine**: Tesseract4Android (Apache 2.0) con `tessdata_fast` en `assets/tessdata` (`spa`, `eng`, `fra`, `deu`, `por`, `ita`, `rus`), PSM sparse text y filtro de confianza.
 - **LocalTranslator**: traducción offline ES↔EN mediante diccionario integrado y detección de idioma; punto de extensión para un modelo neuronal libre (p. ej. Marian/ONNX).
 - **SssPreferences**: SharedPreferences para configuración e historial local (máx. 30 entradas, nunca sale del dispositivo).

@@ -111,6 +111,7 @@ class OverlayService : Service() {
     // ---------------------------------------------------------------- cápsula
 
     private fun addCapsuleWindow() {
+        if (!prefs.floatingCapsuleVisible || selfUiVisible) return
         if (capsuleView != null) return
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -148,6 +149,12 @@ class OverlayService : Service() {
         if (!ocrEngine.isReady(language)) {
             ocrExecutor.execute { runCatching { ocrEngine.warmUp(language) } }
         }
+        if (prefs.floatingCapsuleVisible && !selfUiVisible) {
+            if (capsuleView == null && !snapshotState.active) addCapsuleWindow()
+        } else {
+            removeCapsuleWindow()
+        }
+        updateNotification()
         val view = capsuleView ?: return
         val params = capsuleParams ?: return
         applyPositionToParams(capsuleState.position, params)
@@ -210,6 +217,8 @@ class OverlayService : Service() {
         snapshotState.prepare(nodes)
         snapshotState.provider = prefs.searchProvider
         snapshotState.imageProvider = prefs.imageProvider
+        snapshotState.ocrLanguage = prefs.ocrLanguage
+        snapshotState.translationTarget = prefs.translationTarget
         capsuleState.expanded = true
         // Retiramos la ventana de la cápsula (no basta con GONE: el compositor
         // puede conservar su último fotograma y colarla en la captura).
@@ -301,14 +310,30 @@ class OverlayService : Service() {
                         position = capsuleState.position,
                         onClose = { exitSnapshotMode() },
                         onCopy = { text -> copyToClipboard(text) },
-                        onTranslate = { text -> translator.translate(text, prefs.translationTarget) },
-                        onSearch = { text -> searchOnWeb(text) },
-                        onSearchImage = { text -> searchImageOnWeb(text) },
+                        onTranslate = { text ->
+                            translator.translate(text, snapshotState.translationTarget)
+                        },
+                        onOpenTextSearch = { text -> searchOnWeb(text) },
+                        onOpenImageSearch = { text -> searchImageOnWeb(text) },
+                        onOpenResultUrl = { url -> openUrl(url) },
+                        onRecordHistory = { type, query -> prefs.addHistory(type, query) },
                         onShareImage = { shareImageSelection() },
                         onCycleProvider = {
                             val next = snapshotState.provider.next()
                             snapshotState.provider = next
                             prefs.searchProvider = next
+                        },
+                        onOcrLanguageChange = { language ->
+                            snapshotState.ocrLanguage = language
+                            prefs.ocrLanguage = language
+                            val tess = language.tessLanguages
+                            if (!ocrEngine.isReady(tess)) {
+                                ocrExecutor.execute { runCatching { ocrEngine.warmUp(tess) } }
+                            }
+                        },
+                        onTranslationTargetChange = { target ->
+                            snapshotState.translationTarget = target
+                            prefs.translationTarget = target
                         },
                         onOpenSettings = {
                             exitSnapshotMode()
@@ -349,7 +374,16 @@ class OverlayService : Service() {
         removeSnapshotWindow()
         snapshotState.reset()
         capsuleState.expanded = false
-        addCapsuleWindow()
+        if (prefs.floatingCapsuleVisible && !selfUiVisible) {
+            addCapsuleWindow()
+        } else {
+            removeCapsuleWindow()
+        }
+        // Si SSS se activó solo con el atajo de asistente (sin dejarlo activado en Ajustes),
+        // cerramos el servicio para no mantener la notificación en segundo plano.
+        if (!prefs.overlayEnabled) {
+            stopSelf()
+        }
     }
 
     // --------------------------------------------------------------- acciones
@@ -450,15 +484,7 @@ class OverlayService : Service() {
             Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val notification = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_stat_sss)
-            .setContentTitle(getString(R.string.app_name))
-            .setContentText("La cápsula flotante está activa")
-            .setContentIntent(contentIntent)
-            .setOngoing(true)
-            .setSilent(true)
-            .build()
-
+        val notification = buildNotification(contentIntent)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(
                 NOTIFICATION_ID,
@@ -467,6 +493,37 @@ class OverlayService : Service() {
             )
         } else {
             startForeground(NOTIFICATION_ID, notification)
+        }
+    }
+
+    private fun buildNotification(contentIntent: PendingIntent) =
+        NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_sss)
+            .setContentTitle(getString(R.string.app_name))
+            .setContentText(
+                if (prefs.floatingCapsuleVisible) {
+                    "La cápsula flotante está activa"
+                } else {
+                    "Atajo de asistente activo · botón flotante oculto"
+                },
+            )
+            .setContentIntent(contentIntent)
+            .setOngoing(true)
+            .setSilent(true)
+            .build()
+
+    private fun updateNotification() {
+        val contentIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        runCatching {
+            getSystemService(NotificationManager::class.java).notify(
+                NOTIFICATION_ID,
+                buildNotification(contentIntent),
+            )
         }
     }
 
@@ -481,6 +538,16 @@ class OverlayService : Service() {
         @Volatile
         var isRunning: Boolean = false
             private set
+
+        /** Oculta la cápsula mientras la propia interfaz de SSS está en primer plano. */
+        @Volatile
+        private var selfUiVisible: Boolean = false
+
+        fun setSelfUiVisible(context: Context, visible: Boolean) {
+            if (selfUiVisible == visible) return
+            selfUiVisible = visible
+            if (isRunning) refresh(context)
+        }
 
         fun start(context: Context) {
             ContextCompat.startForegroundService(context, Intent(context, OverlayService::class.java))
@@ -497,13 +564,27 @@ class OverlayService : Service() {
             )
         }
 
-        /** Pide abrir el modo captura (usado por la cápsula y por el gesto de asistente). */
-        fun requestSnapshot(context: Context) {
+        /** Pide abrir el modo captura (usado por la cápsula y por el botón Inicio/gestos). */
+        fun requestSnapshot(context: Context, allowActivityFallback: Boolean = true) {
             val intent = Intent(context, OverlayService::class.java).setAction(ACTION_SNAPSHOT)
-            if (isRunning) {
-                context.startService(intent)
-            } else {
-                ContextCompat.startForegroundService(context, intent)
+            runCatching {
+                if (isRunning) {
+                    context.startService(intent)
+                } else {
+                    ContextCompat.startForegroundService(context, intent)
+                }
+            }.onFailure {
+                if (!allowActivityFallback) return
+                // En segundo plano Android puede impedir iniciar un servicio en primer plano.
+                // La activity translúcida de asistencia lo arranca desde primer plano.
+                val assist = Intent(context, com.snakescreensearch.assist.SssAssistActivity::class.java).apply {
+                    addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_NO_ANIMATION or
+                            Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS,
+                    )
+                }
+                runCatching { context.startActivity(assist) }
             }
         }
     }

@@ -89,3 +89,18 @@ adb -s R58T31BZZ6B exec-out screencap -p > "docs/shots/verify_selection.png"
 3. **Sustituir `CircularProgressIndicator` por `LoadingIndicator` en `BaseSearchCapsule` y `CapsuleBubble`**: hace visible el estado de OCR y la pulsación larga con morphing de formas.
 4. **Migrar `SingleChoiceSegmentedButtonRow` a `ButtonGroup` + `ToggleButton` con `animateWidth()`**: aporta respuesta física y compresión expresiva en Ajustes.
 5. **Añadir `AnimatedVisibility`/`AnimatedContent` + `safeDrawingPadding()` en `MainActivity` y `SnapshotOverlay`**: elimina cortes bruscos y corrige el solapamiento con la barra de estado.
+
+## 12. Rediseño de interfaz y activación por asistente (fase 2)
+
+- **Ajustes en tarjetas verticales**: `ui/SettingsScreens.kt` sustituye la lista única por una pantalla de inicio con tarjeta de estado/activación y tarjetas de categorías (Activación y cápsula, Búsqueda, Idiomas, Apariencia, Historial local, Acerca de). Cada categoría abre una pantalla propia con cabecera de volver, tarjetas de ajuste y navegación animada (`AnimatedContent` con `defaultSpatialSpec`/`defaultEffectsSpec`) más `BackHandler`.
+- **Onboarding Expressive**: `ui/OnboardingScreen.kt` tiene 5 pasos con ilustraciones demostrativas construidas con `MaterialShapes` (Cookie9Sided, SoftBurst, Sunny, Clover4Leaf, Burst…), iconos superpuestos, animaciones infinitas suaves (desactivadas con movimiento reducido) y pie fijo con indicador de progreso animado y botones **Atrás / Siguiente** (o **Activar SSS** al final).
+- **Componentes Expressive**: `MaterialExpressiveTheme` + `MotionScheme.expressive()` (tema existente), `MaterialShapes.toShape()`, `ButtonGroup` + `ToggleButton` + `animateWidth`, `FilterChip`, `SliderState`, `Switch` y `StatusPill` con colores animados. La cápsula y el modo captura mantienen `LoadingIndicator`, `HorizontalFloatingToolbar` y formas expresivas.
+- **Botón flotante opcional**: `SssPreferences.floatingCapsuleVisible` (por defecto `true`). El `OverlayService` no crea la ventana de la burbuja si está oculto; el atajo de asistente sigue funcionando y, si SSS está desactivado, el servicio se inicia bajo demanda y se detiene al cerrar la captura. La cápsula también se suprime mientras `MainActivity` está en primer plano.
+- **Asistente del sistema (Inicio / gestos)**: `assist/SssVoiceInteractionService` + `SssVoiceInteractionSessionService` + `SssVoiceInteractionSession` + `SssRecognitionService` (stub sin voz) + `SssAssistActivity` (`ACTION_ASSIST`). El manifiesto declara `res/xml/interaction_service.xml` con `supportsAssist="true"`. La activación se hace con `OverlayService.requestSnapshot`.
+- **Rol ASSISTANT**: en Android 10+ se intenta `RoleManager.createRequestRoleIntent(ROLE_ASSISTANT)`; si el ROM no permite solicitarlo, se abre `Settings.ACTION_VOICE_INPUT_SETTINGS` para elegir SSS en «Default digital assistant app». Estado visible en la tarjeta de activación y en el onboarding (paso 4 y resumen final).
+
+### Verificación (SM-A525M, 1080×2400, usuario 11)
+- Onboarding completo de 5 pasos con pie fijo, atrás/siguiente, iconos demostrativos y activación final.
+- Ajustes por categorías: inicio, Activación, Búsqueda, Idiomas, Apariencia, Historial y Acerca de; persistencia comprobada.
+- `KEYCODE_ASSIST` / sesión de voz abre el modo captura con SSS como asistente; también funciona con el botón flotante oculto y con SSS desactivado (servicio bajo demanda).
+- Capturas en `docs/shots/`: `verify_onboarding_0.png`, `verify_onboarding_final.png`, `verify_settings_cards.png`, `verify_activation_category.png`, `verify_languages_category.png`, `verify_floating_hidden.png`, `verify_assistant_settings.png`.

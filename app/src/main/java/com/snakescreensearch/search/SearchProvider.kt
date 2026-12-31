@@ -23,7 +23,7 @@ enum class SearchProvider(val label: String, val badge: String) {
     }
 }
 
-/** Proveedores de búsqueda de imágenes (se abren en el navegador, sin SDK propietario). */
+/** Proveedores de búsqueda de imágenes (resultados en la cápsula y navegador, sin SDK propietario). */
 enum class ImageProvider(val label: String, val badge: String) {
     DUCKDUCKGO("DuckDuckGo", "D"),
     YANDEX("Yandex", "Y"),

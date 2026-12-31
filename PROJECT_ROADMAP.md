@@ -1,6 +1,6 @@
 # Snake Screen Search (SSS) - Project Roadmap
 
-> Estado actual: núcleo funcional completo (OCR local, selección por toque y lazo, traducción in-place, búsqueda de texto/imagen, historial, introducción y ajustes). Pendiente principal: traducción neuronal local, más idiomas OCR, selector de idiomas dentro de la cápsula y publicación.
+> Estado actual: fase 2 funcional y verificada en dispositivo (OCR local, selección por toque y lazo, traducción in-place, búsqueda de texto/imagen con resultados en la cápsula, selector de idiomas, detección del idioma del sistema, ajustes por categorías en tarjetas, onboarding Expressive y activación por botón de inicio/gestos). Pendiente principal: traducción neuronal local, más idiomas OCR, pruebas en más dispositivos y publicación.
 
 ## Fase 1: Fundamentos (Mes 1-2)
 ### Objetivos
@@ -20,18 +20,27 @@
 ## Fase 2: Funcionalidades Core (Mes 3-4)
 ### Objetivos
 - [x] Selección de posición de capsula (4 direcciones)
-- [ ] Detección de idioma del sistema
-- [ ] Opciones de selector de idiomas en capsula (por ahora en Ajustes)
-- [ ] Expansión de capsula con resultados (las búsquedas se abren en el navegador)
+- [x] Detección de idioma del sistema
+- [x] Opciones de selector de idiomas en capsula (y en Ajustes)
+- [x] Expansión de capsula con resultados (texto e imágenes en la cápsula; se abren en el navegador al tocar)
 - [x] Proveedores de búsqueda de imágenes (DuckDuckGo, Yandex, Bing)
 - [x] Selección de área con dedo para búsqueda de imágenes (lazo + recorte)
 
 ### Entregables
 - [x] Capsula configurable en 4 posiciones
-- [ ] Menú de selección de idiomas
-- [ ] Expansión de capsula hacia arriba/abajo con resultados
+- [x] Menú de selección de idiomas
+- [x] Expansión de capsula hacia arriba/abajo con resultados
 - [x] Integración con al menos un proveedor de imágenes
 - [x] Selección de área para búsqueda de imágenes
+
+### Interfaz Expressive y activación por asistente (fase 2)
+- [x] Interfaz vertical basada en tarjetas con ajustes organizados por categorías (Activación, Búsqueda, Idiomas, Apariencia, Historial, Acerca de)
+- [x] Onboarding de 5 pasos con ilustraciones demostrativas, botones Atrás/Siguiente fijos abajo y animaciones Material Expressive
+- [x] Uso de Material 3 Expressive: MaterialShapes, ButtonGroup/ToggleButton, LoadingIndicator, MotionScheme y colores dinámicos
+- [x] Activación mediante el asistente del sistema (pulsación larga de Inicio o gesto de asistente) con VoiceInteractionService y rol ASSISTANT
+- [x] Opción para ocultar el botón flotante y dejar solo el atajo de Inicio/gestos (o Assist)
+- [x] Fallback al selector de asistente digital del sistema cuando el fabricante no permite solicitar ROLE_ASSISTANT desde la app
+- [x] La cápsula se oculta mientras la propia interfaz de SSS está en primer plano
 
 ## Fase 3: Búsqueda de Texto y Refine (Mes 5-6)
 ### Objetivos

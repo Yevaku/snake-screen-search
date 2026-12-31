@@ -7,8 +7,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import com.snakescreensearch.accessibility.ScreenNode
+import com.snakescreensearch.ocr.OcrLanguage
 import com.snakescreensearch.search.ImageProvider
 import com.snakescreensearch.search.SearchProvider
+import com.snakescreensearch.translation.TranslationTarget
 import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.sqrt
@@ -79,6 +81,12 @@ class SnapshotState {
 
     /** Proveedor de búsqueda de imágenes activo durante esta captura. */
     var imageProvider by mutableStateOf(ImageProvider.DUCKDUCKGO)
+
+    /** Idioma OCR activo (se puede cambiar desde la cápsula; se aplica a la próxima captura). */
+    var ocrLanguage by mutableStateOf(OcrLanguage.SPANISH_ENGLISH)
+
+    /** Idioma destino de la traducción en pantalla. */
+    var translationTarget by mutableStateOf(TranslationTarget.SPANISH)
 
     private var generation = 0
 

@@ -28,6 +28,11 @@ class SssPreferences(context: Context) {
         get() = prefs.getBoolean(KEY_OVERLAY_ENABLED, false)
         set(value) = prefs.edit().putBoolean(KEY_OVERLAY_ENABLED, value).apply()
 
+    /** Muestra la burbuja flotante. Si es false, SSS solo se activa con Inicio/gestos/Assist. */
+    var floatingCapsuleVisible: Boolean
+        get() = prefs.getBoolean(KEY_FLOATING_VISIBLE, true)
+        set(value) = prefs.edit().putBoolean(KEY_FLOATING_VISIBLE, value).apply()
+
     var capsulePosition: CapsulePosition
         get() {
             val name = prefs.getString(KEY_POSITION, null) ?: return CapsulePosition.RIGHT
@@ -50,7 +55,10 @@ class SssPreferences(context: Context) {
         set(value) = prefs.edit().putString(KEY_IMAGE_PROVIDER, value.name).apply()
 
     var ocrLanguage: OcrLanguage
-        get() = OcrLanguage.fromName(prefs.getString(KEY_OCR_LANGUAGE, null))
+        get() = OcrLanguage.fromName(
+            prefs.getString(KEY_OCR_LANGUAGE, null),
+            OcrLanguage.defaultForLocale(),
+        )
         set(value) = prefs.edit().putString(KEY_OCR_LANGUAGE, value.name).apply()
 
     var translationTarget: TranslationTarget
@@ -112,6 +120,7 @@ class SssPreferences(context: Context) {
     companion object {
         private const val PREFS_NAME = "sss_prefs"
         private const val KEY_OVERLAY_ENABLED = "overlay_enabled"
+        private const val KEY_FLOATING_VISIBLE = "floating_capsule_visible"
         private const val KEY_POSITION = "capsule_position"
         private const val KEY_HOLD_TIME = "hold_time_ms"
         private const val KEY_PROVIDER = "search_provider"
