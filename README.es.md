@@ -82,7 +82,6 @@ Tesseract4Android necesita JitPack la primera vez. Usa `--offline` después.
 
 - [Tesseract4Android](https://github.com/adaptech-cz/Tesseract4Android) — Apache 2.0
 - [Tesseract OCR](https://github.com/tesseract-ocr/tesseract) — Apache 2.0
-- [ML Kit Text Recognition](https://developers.google.com/ml-kit/vision/text-recognition) — Google ML Kit (proprietary SDK)
 - [Jetpack Compose](https://developer.android.com/jetpack/compose) — Apache 2.0
 - [Material Components for Android](https://github.com/material-components/material-components-android) — Apache 2.0
 - [AndroidX](https://developer.android.com/jetpack/androidx) — Apache 2.0

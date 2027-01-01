@@ -1,96 +1,81 @@
 # Snake Screen Search (SSS) - Technical Specifications
 
 ## Stack Tecnológico
-- **Lenguaje**: Kotlin
-- **UI**: Jetpack Compose con Material You
-- **Target**: Android 21+ (API 21)
-- **Build System**: Gradle/Kotlin DSL
+- **Lenguaje**: Kotlin 2.0.21 (JDK 17)
+- **UI**: Jetpack Compose con Material 3 Expressive (`compose-bom:2025.12.00`, `material3:1.5.0-alpha10`)
+- **Target**: Android 8.0+ (API 26, `minSdk = 26`); `compileSdk`/`targetSdk = 35`
+- **Build System**: Gradle 8.7 (Kotlin DSL), AGP 8.6.1
+- **OCR**: Tesseract4Android 4.8.0 (Apache 2.0), modelos locales en `assets/tessdata`
+- **Red**: `HttpURLConnection` nativo; sin SDK propietario ni servicios de Google
 
 ## Permisos Necesarios
-- `SYSTEM_ALERT_WINDOW` (for overlay/float)
-- `ACCESSIBILITY_SERVICE` (for screen reading/texto detection)
-- `READ_PHONE_STATE` (opcional, para contexto)
-- INTERNET (solo para búsquedas explícitas, no obligatorio)
+- `SYSTEM_ALERT_WINDOW` (overlay/float)
+- `BIND_ACCESSIBILITY_SERVICE` en `SssAccessibilityService` (captura y lectura de pantalla; el usuario lo activa en Ajustes del sistema)
+- `INTERNET` (solo para búsquedas explícitas del usuario; la app funciona sin red)
+- `FOREGROUND_SERVICE` / `FOREGROUND_SERVICE_SPECIAL_USE` (cápsula flotante)
+- `POST_NOTIFICATIONS` (notificación del servicio en Android 13+)
+- Roles/servicios de asistente: `BIND_VOICE_INTERACTION`, `BIND_RECOGNITION_SERVICE`, `ACTION_ASSIST`
 
 ## Arquitectura de Componentes
 
-### 1. Overlay Service
-- Servicio de primera clase que dibuja sobre todas las aplicaciones
-- Usa `WindowManager` con `TYPE_APPLICATION_OVERLAY`
-- Maneja la capsula flotante y animaciones
+### 1. Overlay Service (`overlay/OverlayService.kt`)
+- `TYPE_APPLICATION_OVERLAY` para cápsula flotante y modo captura
+- Cápsula en 4 posiciones (`CapsulePosition`), ocultable (`floatingCapsuleVisible`)
+- `SnapshotOverlay` congela la pantalla y muestra la captura; OCR en hilo dedicado (`sss-ocr`)
 
-### 2. Text Detection Module
-- **OCR Local**: Usar Tesseract-Android o ML Kit On-Device
-- Detección de texto en tiempo real
-- Resaltado de links y texto seleccionable
-- Detección de idioma automática (usando estadísticas de caracteres)
+### 2. Captura y texto (`accessibility/`, `ocr/`)
+- `SssAccessibilityService`: en Android 14+ usa `takeScreenshotOfWindow` (ventana en primer plano); en API 30–33 `takeScreenshot` de pantalla completa
+- Zona táctil de accesibilidad sobre la barra de gestos (`GestureBarTouchView`)
+- `OcrEngine`: Tesseract local, `tessdata_best` para `spa`/`eng` y `tessdata_fast` para `deu`/`fra`/`ita`/`por`/`rus`; preprocesado gris/inversión/escala y confianza mínima 55
+- Selección por toque y por lazo (`SnapshotState`/`SnapshotOverlay`)
 
-### 3. Translation Module
-- **Motor local**: Usar modelos On-device o librerías de traducción
-- Fallback a APIs del sistema disponibles
-- Sin envío de datos a servidores terceros por defecto
-- Interfaz de selector de idiomas en la capsula
+### 3. Traducción (`translation/`)
+- 100 % local ES↔EN con diccionarios en `assets/dict/*.tsv` (`LocalTranslator`)
+- Agrupación por párrafos y sustitución in situ (`TranslationPatch`); sin red
+- Idiomas origen/destino con catálogo de 249 idiomas (`i18n/LanguageCatalog.kt`)
 
-### 4. Search Module
-- **Búsqueda de texto**: Intentos de búsqueda web con proveedores configurables
-- **Búsqueda de imágenes**: 
-  - API choices: Yandex Images, Google Lens (a través de API no oficial o SDK)
-  - Selección de área por toque/dibujo
-  - Expansión de capsula con resultados
+### 4. Búsqueda (`search/`)
+- Proveedores de texto: Google, DuckDuckGo, Wikipedia, Bing, Yandex, Brave, Mojeek
+- Proveedores de imagen: Google/Lens, DuckDuckGo, Bing, Yandex (subida e inversa), Openverse, Wikimedia
+- `SearchClient` consulta HTML/JSON/RSS con `HttpURLConnection` solo al pulsar Buscar/Buscar imagen
+- Resultados en panel con pestañas Todo/Imágenes
 
-### 5. Configuration Layer
-- SharedPreferences o Room DB para persistencia
-- Configuración de:
-  - Posición de capsula
-  - Tiempo de presión requerida
-  - Idiomas preferidos
-  - Proveedores de búsqueda activos
-  - Apariencia/theme
+### 5. Configuración y datos (`prefs/`)
+- `SssPreferences`: `SharedPreferences` (JSON para el historial, máx. 30 entradas)
+- Miniaturas JPEG en `filesDir/history` con nombre SHA-256 para deduplicar
+- `allowBackup="false"`: Auto Backup y transferencia entre dispositivos desactivados para que el historial nunca salga del dispositivo
+- Preferencias: posición y visibilidad de cápsula, tiempo de pulsación, proveedores, idiomas, tema, idioma de interfaz, onboarding
 
 ## Flujo de Interacción
 
-### Flujo Normal (Activación)
-1. Usuario presiona y mantiene pantalla > 1s (configurable)
-2. SSS Overlay se activa
-3. Sistema detecta texto en pantalla automaticamente
-4. Capsula aparece en posición configurada
-5. Capsula muestra: Texto detectado, botón Traducir, Botones Buscar/Copiar
+### Activación
+1. Pulsación sostenida en la cápsula flotante (tiempo configurable, 300–2000 ms), pulsación larga en la barra de gestos o atajo de asistente (Inicio/gestos/Assist)
+2. Se captura la pantalla y se abre el modo captura a pantalla completa
+3. OCR local en segundo plano; al terminar se habilitan las palabras seleccionables
 
-### Flujo de Traducción
-1. Usuario presiona botón "Traducir" en capsula
-2. Capsula se reemplaza con selector de idiomas
-3. Idioma original: "Auto-detected" o idioma seleccionado
-4. Idioma a traducir: Idioma del sistema por defecto, configurable
-5. Texto traducido reemplaza el contenido de la capsula
-6. Opción de cambiar idiomas haciendo clic en la capsula
+### Selección y acciones
+- Toque en una palabra (o línea abierta sobre texto) → selección con asas; toolbar Copiar · Buscar · Traducir
+- Lazo cerrado → recorte rectangular redimensionable (Copiar texto · Buscar imagen · Compartir)
+- Cápsula base: proveedor · búsqueda · traducir todo; selector de proveedor y de idioma integrados en la cápsula
 
-### Flujo de Búsqueda de Imágenes
-1. Usuario presiona y mantiene para dibujar/encerar área
-2. Capsula se contrae o cambia de modo
-3. Área seleccionada se envía al proveedor de búsqueda elegido
-4. Capsula se expande mostrando resultados
-5. Barra de búsqueda y botón de proveedor visibles
-6. Opción de cerrar y volver a seleccionar
+### Traducción
+- Modo traducción con idioma origen (automático o explícito) y destino; traduce párrafos y sustituye el texto sobre la captura
 
-### Flujo de Búsqueda de Texto
-1. Usuario selecciona texto en pantalla
-2. Capsula se expande con proveedores de búsqueda de texto
-3. No aparece botón de traducir
-4. Barra de búsqueda funcional para consultas web
+### Búsqueda de imagen
+- Con texto OCR como consulta o, si no hay texto, búsqueda inversa por recorte (Google/Yandex); respaldo Yandex
 
 ## Almacenamiento Local
-- Historial de búsquedas en archivo SQLite o Room DB
-- Configuración en SharedPreferences
-- Sin envío a servidores externos
+- Configuración e historial en `SharedPreferences` (JSON)
+- Miniaturas de recortes en `filesDir/history`
+- Copias de seguridad y transferencia del sistema desactivadas
+- Sin base de datos SQLite/Room
 
-## Consideraciones de Performance
-- OCR y traducción deben ser on-device cuando sea posible
-- Overlay debe ser ligero para no afectar rendimiento de juegos/videos
-- Gestión de memoria para imágenes seleccionadas
-- Optimización de detección de solo áreas visibles
+## Consideraciones de Rendimiento
+- OCR y traducción on-device; OCR precalentado al iniciar el servicio
+- Respeto de animaciones reducidas (`ANIMATOR_DURATION_SCALE = 0`)
+- Captura bloqueada en orientación para alinear coordenadas OCR y overlay
 
 ## Material You Integration
-- Colores dinámicos basados en el fondo de pantalla
-- Theme adaptativo del sistema
-- Ripple effects en botones
-- Shapes y esquinas redondeadas consistentes
+- Colores dinámicos en Android 12+ (`dynamicLightColorScheme`/`dynamicDarkColorScheme`)
+- `MaterialExpressiveTheme` con `MotionScheme.expressive()`, `MaterialShapes`, `LoadingIndicator` y `HorizontalFloatingToolbar`
+- Temas claro/oscuro/sistema en la interfaz principal; modo captura siempre oscuro
