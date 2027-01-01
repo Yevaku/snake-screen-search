@@ -89,11 +89,6 @@ class OverlayService : Service() {
 
         lifecycleOwner = OverlayLifecycleOwner().apply { onCreate() }
         addCapsuleWindow()
-
-        // Precalienta el OCR (copia de modelos y carga en memoria) para que la
-        // primera captura no pague el coste de inicialización.
-        val warmLanguage = prefs.ocrLanguage.tessLanguages
-        ocrExecutor.execute { runCatching { ocrEngine.warmUp(warmLanguage) } }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -154,10 +149,6 @@ class OverlayService : Service() {
     private fun refreshFromPreferences() {
         capsuleState.position = prefs.capsulePosition
         capsuleState.holdTimeMs = prefs.holdTimeMs
-        val language = prefs.ocrLanguage.tessLanguages
-        if (!ocrEngine.isReady(language)) {
-            ocrExecutor.execute { runCatching { ocrEngine.warmUp(language) } }
-        }
         if (prefs.floatingCapsuleVisible && !selfUiVisible) {
             if (capsuleView == null && !snapshotState.active) addCapsuleWindow()
         } else {
@@ -373,10 +364,6 @@ class OverlayService : Service() {
                         onOcrLanguageChange = { language ->
                             snapshotState.ocrLanguage = language
                             prefs.ocrLanguage = language
-                            val tess = language.tessLanguages
-                            if (!ocrEngine.isReady(tess)) {
-                                ocrExecutor.execute { runCatching { ocrEngine.warmUp(tess) } }
-                            }
                         },
                         onTranslationSourceChange = { source ->
                             snapshotState.translationSource = source

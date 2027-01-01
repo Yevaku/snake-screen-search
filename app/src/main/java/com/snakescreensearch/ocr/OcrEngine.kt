@@ -24,34 +24,26 @@ class OcrEngine(context: Context) {
     @Volatile private var api: TessBaseAPI? = null
     @Volatile private var currentLanguage: String? = null
     @Volatile private var failedLanguage: String? = null
-    @Volatile private var assetsReady = false
 
-    /** True si el motor ya está listo para el idioma indicado. */
-    fun isReady(language: String): Boolean =
-        api != null && currentLanguage == language && failedLanguage != language
-
-    /** Preinicializa el motor (copia de assets + carga del modelo) fuera del primer uso. */
-    fun warmUp(language: String) {
-        ensureInit(language)
-    }
-
-    private fun copyAssetsOnce() {
-        if (assetsReady) return
+    /**
+     * Copia solo los modelos Tesseract de los idiomas indicados (p. ej. "spa+eng").
+     * Evita duplicar los ~39 MB de assets/tessdata en el primer arranque.
+     */
+    private fun copyAssetsFor(language: String) {
         val dataDir = File(appContext.filesDir, "tessdata")
         if (!dataDir.exists()) dataDir.mkdirs()
         val assetManager = appContext.assets
-        val assetFiles = assetManager.list("tessdata").orEmpty()
-        for (name in assetFiles) {
+        for (lang in language.split('+').map { it.trim() }.filter { it.isNotEmpty() }) {
+            val name = "$lang.traineddata"
             val dest = File(dataDir, name)
             // Copia si no existe o si cambió el tamaño (actualización de assets)
             val expected = assetSize(assetManager, "tessdata/$name")
-            if (!dest.exists() || (expected > 0 && dest.length() != expected)) {
+            if (!dest.exists() || dest.length() == 0L || (expected > 0 && dest.length() != expected)) {
                 assetManager.open("tessdata/$name").use { input ->
                     dest.outputStream().use { output -> input.copyTo(output) }
                 }
             }
         }
-        assetsReady = true
     }
 
     private fun ensureInit(language: String): TessBaseAPI? {
@@ -61,7 +53,7 @@ class OcrEngine(context: Context) {
             if (api != null && currentLanguage == language) return api
             if (failedLanguage == language) return null
             try {
-                copyAssetsOnce()
+                copyAssetsFor(language)
                 runCatching { api?.recycle() }
                 api = null
                 currentLanguage = null
