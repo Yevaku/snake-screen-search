@@ -1,10 +1,19 @@
 # Snake Screen Search (SSS)
 
-**Alternativa FOSS a Circle to Search: OCR local, selección de texto, traducción local en pantalla y búsqueda de texto/imágenes, sin telemetría ni servicios obligatorios de Google. Estado: desarrollo; aún sin releases oficiales ni APK publicados.**
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/banner_dark.svg">
+  <img alt="Snake Screen Search" src=".github/assets/banner_light.svg">
+</picture>
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Android](https://img.shields.io/badge/Android-26%2B-green.svg)](https://developer.android.com)
-[![FOSS](https://badges.fossy.co/foSS.svg)](https://github.com/tvktvyk/foSS)
+<p align="center">
+  <img alt="MIT license" src="https://img.shields.io/badge/license-MIT-8FB5F6">
+  <img alt="Android 8.0+" src="https://img.shields.io/badge/Android-8.0%2B-8FB5F6">
+  <img alt="Kotlin and Jetpack Compose" src="https://img.shields.io/badge/Kotlin-Jetpack%20Compose-8FB5F6">
+</p>
+
+FOSS screen search, translation and text selection alternative to Circle to Search. Private, no telemetry, offline-first.
+
+> **Note**: This is a personal weekend project I made to have a Circle to Search alternative on phones without Google. I didn't intend to make it public but I want to share it in case it's useful to others. I want to clarify that all of this project was made with AI, or "vibe-coded", if you don't like it being like that that's fine, I'm in a gray area on this topic and plus this was only a private project before so I'm not deeply invested in defending any particular AI ethics stance — it's just a tool I used to build this app, nothing more.
 
 ## Características
 
@@ -68,6 +77,16 @@ La descarga de Tesseract4Android requiere acceso a JitPack la primera vez (`sett
 - **OcrEngine**: Tesseract4Android (Apache 2.0) con `tessdata_fast` en `assets/tessdata` (`spa`, `eng`, `fra`, `deu`, `por`, `ita`, `rus`), PSM sparse text y filtro de confianza.
 - **LocalTranslator**: traducción offline ES↔EN con diccionarios en `assets/dict` (miles de palabras/frases), detección de idioma y ajuste de texto; sin peticiones de red.
 - **SssPreferences**: SharedPreferences para configuración e historial local en JSON (máx. 30 entradas, nunca sale del dispositivo), con miniaturas JPEG de recortes y compatibilidad con el formato anterior.
+
+## Projects used
+
+- [Tesseract4Android](https://github.com/adaptech-cz/Tesseract4Android) — Apache 2.0
+- [Tesseract OCR](https://github.com/tesseract-ocr/tesseract) — Apache 2.0
+- [ML Kit Text Recognition](https://developers.google.com/ml-kit/vision/text-recognition) — Google ML Kit (proprietary SDK)
+- [Jetpack Compose](https://developer.android.com/jetpack/compose) — Apache 2.0
+- [Material Components for Android](https://github.com/material-components/material-components-android) — Apache 2.0
+- [AndroidX](https://developer.android.com/jetpack/androidx) — Apache 2.0
+- [Kotlin](https://kotlinlang.org) — Apache 2.0
 
 ## Limitaciones conocidas
 
