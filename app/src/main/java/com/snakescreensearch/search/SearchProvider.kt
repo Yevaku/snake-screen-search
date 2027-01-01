@@ -4,9 +4,11 @@ import android.net.Uri
 
 /** Proveedores de búsqueda de texto soportados (sin perfilado, sin telemetría). */
 enum class SearchProvider(val label: String, val badge: String) {
+    GOOGLE("Google", "G"),
     DUCKDUCKGO("DuckDuckGo", "D"),
     WIKIPEDIA("Wikipedia", "W"),
     BING("Bing", "B"),
+    YANDEX("Yandex", "Y"),
     BRAVE("Brave", "Br"),
     MOJEEK("Mojeek", "M");
 
@@ -15,9 +17,11 @@ enum class SearchProvider(val label: String, val badge: String) {
     fun textSearchUrl(query: String): String {
         val q = Uri.encode(query.trim())
         return when (this) {
+            GOOGLE -> "https://www.google.com/search?q=$q"
             DUCKDUCKGO -> "https://duckduckgo.com/?q=$q"
             WIKIPEDIA -> "https://es.wikipedia.org/w/index.php?search=$q"
             BING -> "https://www.bing.com/search?q=$q"
+            YANDEX -> "https://yandex.com/search/?text=$q"
             BRAVE -> "https://search.brave.com/search?q=$q"
             MOJEEK -> "https://www.mojeek.com/search?q=$q"
         }
@@ -25,7 +29,7 @@ enum class SearchProvider(val label: String, val badge: String) {
 
     companion object {
         fun fromName(name: String?): SearchProvider =
-            runCatching { valueOf(name ?: "") }.getOrDefault(DUCKDUCKGO)
+            runCatching { valueOf(name ?: "") }.getOrDefault(GOOGLE)
     }
 }
 
@@ -35,6 +39,7 @@ enum class ImageProvider(
     val badge: String,
     val supportsImageUpload: Boolean = false,
 ) {
+    GOOGLE("Google", "G", supportsImageUpload = true),
     DUCKDUCKGO("DuckDuckGo", "D"),
     BING("Bing", "B"),
     YANDEX("Yandex", "Y", supportsImageUpload = true),
@@ -46,6 +51,7 @@ enum class ImageProvider(
     fun imageSearchUrl(query: String): String {
         val q = Uri.encode(query.trim())
         return when (this) {
+            GOOGLE -> "https://www.google.com/search?tbm=isch&q=$q"
             DUCKDUCKGO -> "https://duckduckgo.com/?q=$q&iax=images&ia=images"
             YANDEX -> "https://yandex.com/images/search?text=$q"
             BING -> "https://www.bing.com/images/search?q=$q"
@@ -56,6 +62,6 @@ enum class ImageProvider(
 
     companion object {
         fun fromName(name: String?): ImageProvider =
-            runCatching { valueOf(name ?: "") }.getOrDefault(DUCKDUCKGO)
+            runCatching { valueOf(name ?: "") }.getOrDefault(GOOGLE)
     }
 }

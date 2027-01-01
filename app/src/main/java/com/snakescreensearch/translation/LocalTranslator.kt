@@ -1,16 +1,51 @@
 package com.snakescreensearch.translation
 
+import android.content.Context
 import java.util.Locale
 
 /**
- * Traductor 100% local y offline (sin red, sin servicios de Google).
+ * Traductor 100 % local y offline (sin red, sin servicios de Google).
  *
- * De momento usa diccionarios integrados ES<->EN y detección por palabras
- * funcionales como base funcional. El punto de extensión para un modelo
- * neuronal libre (p. ej. Marian/ONNX empaquetado en assets) sería sustituir
- * [translate] por la inferencia local.
+ * Usa un diccionario ES↔EN ampliado empaquetado en assets/dict (miles de palabras y
+ * frases) combinado con el diccionario base. No realiza ninguna petición de red.
  */
-class LocalTranslator {
+class LocalTranslator(context: Context? = null) {
+
+    private val appContext = context?.applicationContext
+
+    private val extraEnEs: Map<String, String> by lazy { loadDictionary("dict/en_es.tsv") }
+    private val extraEsEn: Map<String, String> by lazy { loadDictionary("dict/es_en.tsv") }
+    private val enEs: Map<String, String> by lazy { extraEnEs + EN_ES }
+    private val esEn: Map<String, String> by lazy { extraEsEn + ES_EN }
+    private val enEsPhrases: List<Pair<String, String>> by lazy {
+        phraseList(extraEnEs) + EN_ES_PHRASES.entries.sortedByDescending { it.key.length }
+            .map { it.key to it.value }
+    }
+    private val esEnPhrases: List<Pair<String, String>> by lazy {
+        phraseList(extraEsEn) + ES_EN_PHRASES.entries.sortedByDescending { it.key.length }
+            .map { it.key to it.value }
+    }
+
+    private data class DictPack(
+        val dict: Map<String, String>,
+        val phrases: Map<String, String>,
+        val regex: Regex,
+    )
+
+    private val enEsPack: DictPack by lazy { buildPack(enEs, enEsPhrases) }
+    private val esEnPack: DictPack by lazy { buildPack(esEn, esEnPhrases) }
+
+    private fun buildPack(
+        dict: Map<String, String>,
+        phrases: List<Pair<String, String>>,
+    ): DictPack {
+        val word = "[\\p{L}]+(?:['’][\\p{L}]+)?"
+        val phraseAlt = if (phrases.isEmpty()) "" else phrases.joinToString("|") { (key, _) ->
+            "(?<![\\p{L}])" + Regex.escape(key) + "(?![\\p{L}])"
+        }
+        val pattern = if (phraseAlt.isBlank()) word else "(?:$phraseAlt)|$word"
+        return DictPack(dict, phrases.toMap(), Regex(pattern, RegexOption.IGNORE_CASE))
+    }
 
     fun translate(text: String, target: TranslationTarget = TranslationTarget.AUTO): String =
         translate(text, source = null, target = target)
@@ -26,24 +61,61 @@ class LocalTranslator {
         if (input.isEmpty()) return ""
         if (input.none { it.isLetter() }) return input
 
-        val sourceCode = source ?: detectLanguage(input)
-        val dest = when (target) {
-            TranslationTarget.AUTO -> if (sourceCode == "es") "en" else "es"
-            TranslationTarget.SPANISH -> "es"
-            TranslationTarget.ENGLISH -> "en"
+        val sourceCode = source ?: detectLanguage(input) ?: run {
+            when (target.code) {
+                "es" -> "en"
+                "en" -> "es"
+                else -> "en"
+            }
         }
-        if (sourceCode == dest) return input
+        val destCode = target.code ?: run {
+            val system = TranslationTarget.defaultTarget().code
+            system ?: if (sourceCode == "es") "en" else "es"
+        }
+        if (sourceCode == destCode) return input
 
-        val phrases = if (dest == "es") EN_ES_PHRASES else ES_EN_PHRASES
-        phrases[input.lowercase(Locale.ROOT)]?.let { return matchCase(input, it) }
+        return when {
+            sourceCode == "en" && destCode == "es" -> translateWith(input, enEsPack)
+            sourceCode == "es" && destCode == "en" -> translateWith(input, esEnPack)
+            else -> input
+        }
+    }
 
-        val dict = if (dest == "es") EN_ES else ES_EN
-        return Regex("[\\p{L}]+|[^\\p{L}]+").findAll(input).joinToString("") { m ->
+    private fun translateWith(input: String, pack: DictPack): String {
+        val lowerInput = input.lowercase(Locale.ROOT)
+        val exact = pack.dict[lowerInput] ?: pack.phrases[lowerInput]
+        if (exact != null) return matchCase(input, exact)
+        return pack.regex.replace(input) { m ->
             val token = m.value
-            val hit = dict[token.lowercase(Locale.ROOT)]
+            val key = token.lowercase(Locale.ROOT)
+            val hit = pack.phrases[key] ?: pack.dict[key]
             if (hit == null) token else matchCase(token, hit)
         }
     }
+
+    private fun loadDictionary(assetPath: String): Map<String, String> {
+        val ctx = appContext ?: return emptyMap()
+        return runCatching {
+            val map = HashMap<String, String>(4096)
+            ctx.assets.open(assetPath).bufferedReader(Charsets.UTF_8).useLines { lines ->
+                lines.forEach { line ->
+                    val tab = line.indexOf('\t')
+                    if (tab > 0) {
+                        val key = line.substring(0, tab).trim().lowercase(Locale.ROOT)
+                        val value = line.substring(tab + 1).trim()
+                        if (key.isNotEmpty() && value.isNotEmpty()) map[key] = value
+                    }
+                }
+            }
+            map
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun phraseList(map: Map<String, String>): List<Pair<String, String>> =
+        map.entries
+            .filter { it.key.contains(' ') }
+            .sortedByDescending { it.key.length }
+            .map { it.key to it.value }
 
     /**
      * Detección aproximada del idioma: "es", "en" o null si no hay pistas.

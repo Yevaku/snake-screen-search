@@ -68,6 +68,8 @@ class SnapshotState {
 
     var active by mutableStateOf(false)
     var bitmap by mutableStateOf<Bitmap?>(null)
+    /** Altura de la barra de estado excluida de la captura; las coordenadas siguen siendo de pantalla. */
+    var topInset by mutableIntStateOf(0)
     var nodes by mutableStateOf<List<ScreenNode>>(emptyList())
     private var orderedCache: List<ScreenNode> = emptyList()
 
@@ -106,9 +108,10 @@ class SnapshotState {
     private var rangeStart = -1
     private var rangeEnd = -1
 
-    fun prepare(nodes: List<ScreenNode>) {
+    fun prepare(nodes: List<ScreenNode>, topInset: Int = 0) {
         generation++
         active = true
+        this.topInset = topInset
         bitmap = null
         this.nodes = nodes
         rebuildOrdered()
@@ -244,10 +247,13 @@ class SnapshotState {
     }
 
     /**
-     * Al soltar el dedo: si el lazo encierra texto se seleccionan esas palabras;
-     * si no, se crea un recuadro redimensionable para buscar imagen/compartir.
+     * Al soltar el dedo:
+     *  - si el trazo forma un círculo/forma cerrada (aunque no sea perfecto) SIEMPRE
+     *    se crea un recuadro de imagen redimensionable, independientemente del texto;
+     *  - si es una línea abierta, se seleccionan las palabras que quedan justo debajo
+     *    o tocadas por el trazo.
      */
-    fun finishLasso() {
+    fun finishLasso(closeThresholdPx: Float = 90f) {
         val points = lasso
         lassoActive = false
         lasso = emptyList()
@@ -257,26 +263,102 @@ class SnapshotState {
         val minY = points.minOf { it.y }.toInt()
         val maxX = points.maxOf { it.x }.toInt()
         val maxY = points.maxOf { it.y }.toInt()
-        val rect = Rect(minX, minY, maxX, maxY)
+        val rawRect = Rect(minX, minY, maxX, maxY)
         val bmp = bitmap
-        if (bmp != null) {
-            if (!rect.intersect(0, 0, bmp.width, bmp.height)) return
-        }
-        if (rect.width() < 14 || rect.height() < 14) return
+        val contentTop = topInset
+        val contentRight = bmp?.width ?: rawRect.right
+        val contentBottom = contentTop + (bmp?.height ?: rawRect.height())
+        val rect = Rect(rawRect)
+        if (!rect.intersect(0, contentTop, contentRight, contentBottom)) return
 
-        val enclosed = orderedCache.withIndex().filter { (_, node) ->
-            val b = node.bounds
-            b.width() > 0 && b.height() > 0 &&
-                pointInPolygon((b.left + b.right) / 2f, (b.top + b.bottom) / 2f, points)
-        }
-        if (enclosed.isNotEmpty()) {
-            rangeStart = enclosed.minOf { it.index }
-            rangeEnd = enclosed.maxOf { it.index }
-            applyRangeSelection()
-        } else {
+        val w = rawRect.width().toFloat()
+        val h = rawRect.height().toFloat()
+        val diag = hypot(w, h)
+        val startEnd = (points.first() - points.last()).getDistance()
+        val area = abs(polygonArea(points))
+        val closed = startEnd <= max(closeThresholdPx, diag * 0.30f) &&
+            area >= max(200f, w * h * 0.10f) &&
+            max(w, h) >= 24f
+
+        if (closed) {
             clearSelection()
             imageSelection = ImageSelection(rect = Rect(rect), ocrText = ocrTextIn(rect))
+            return
         }
+
+        val toleranceBase = 16f
+        val selected = orderedCache.withIndex().filter { (_, node) ->
+            val b = node.bounds
+            b.width() > 0 && b.height() > 0 && strokeTouchesRect(points, b, toleranceBase)
+        }
+        clearAllSelections()
+        if (selected.isNotEmpty()) {
+            rangeStart = selected.minOf { it.index }
+            rangeEnd = selected.maxOf { it.index }
+            selection = TextSelection(
+                rects = selected.map { Rect(it.value.bounds) },
+                words = selected.map { it.value.text },
+            )
+        }
+    }
+
+    private fun polygonArea(points: List<Offset>): Float {
+        var sum = 0f
+        var j = points.size - 1
+        for (i in points.indices) {
+            sum += (points[j].x * points[i].y - points[i].x * points[j].y)
+            j = i
+        }
+        return sum / 2f
+    }
+
+    /** True si algún segmento del trazo toca el rectángulo de la palabra (con margen). */
+    private fun strokeTouchesRect(points: List<Offset>, rect: Rect, tolerance: Float): Boolean {
+        val pad = max(tolerance, rect.height() * 0.18f)
+        val l = rect.left - pad
+        val t = rect.top - pad
+        val r = rect.right + pad
+        val b = rect.bottom + pad
+        if (points.size == 1) {
+            val p = points[0]
+            return p.x in l..r && p.y in t..b
+        }
+        for (i in 0 until points.size - 1) {
+            val p1 = points[i]
+            val p2 = points[i + 1]
+            if (p1.x in l..r && p1.y in t..b) return true
+            if (p2.x in l..r && p2.y in t..b) return true
+            if (segmentIntersectsRect(p1.x, p1.y, p2.x, p2.y, l, t, r, b)) return true
+        }
+        return false
+    }
+
+    private fun segmentIntersectsRect(
+        x1: Float, y1: Float, x2: Float, y2: Float,
+        left: Float, top: Float, right: Float, bottom: Float,
+    ): Boolean {
+        // Liang-Barsky
+        var t0 = 0f
+        var t1 = 1f
+        val dx = x2 - x1
+        val dy = y2 - y1
+        val p = floatArrayOf(-dx, dx, -dy, dy)
+        val q = floatArrayOf(x1 - left, right - x1, y1 - top, bottom - y1)
+        for (i in 0..3) {
+            if (p[i] == 0f) {
+                if (q[i] < 0f) return false
+            } else {
+                val r = q[i] / p[i]
+                if (p[i] < 0f) {
+                    if (r > t1) return false
+                    if (r > t0) t0 = r
+                } else {
+                    if (r < t0) return false
+                    if (r < t1) t1 = r
+                }
+            }
+        }
+        return t0 <= t1
     }
 
     /** Crea directamente un recuadro de imagen (p. ej. al redimensionar). */
@@ -284,10 +366,12 @@ class SnapshotState {
         val bmp = bitmap
         val r = Rect(newRect)
         if (bmp != null) {
+            val top = topInset
+            val bottom = topInset + bmp.height
             r.left = r.left.coerceIn(0, bmp.width - 1)
-            r.top = r.top.coerceIn(0, bmp.height - 1)
+            r.top = r.top.coerceIn(top, bottom - 1)
             r.right = r.right.coerceIn(r.left + 14, bmp.width)
-            r.bottom = r.bottom.coerceIn(r.top + 14, bmp.height)
+            r.bottom = r.bottom.coerceIn(r.top + 14, bottom)
         }
         if (r.width() < 14 || r.height() < 14) return
         imageSelection = ImageSelection(rect = r, ocrText = ocrTextIn(r))
@@ -299,7 +383,7 @@ class SnapshotState {
         val bmp = bitmap ?: return
         val r = Rect(current)
         val px = x.roundToInt().coerceIn(0, bmp.width)
-        val py = y.roundToInt().coerceIn(0, bmp.height)
+        val py = y.roundToInt().coerceIn(topInset, topInset + bmp.height)
         when (handle) {
             ResizeHandle.TOP_LEFT -> {
                 r.left = px.coerceAtMost(r.right - 14)
@@ -339,10 +423,11 @@ class SnapshotState {
         val sel = imageSelection ?: return null
         val bmp = bitmap ?: return null
         val safe = Rect(sel.rect)
-        if (!safe.intersect(0, 0, bmp.width, bmp.height)) return null
+        val bottom = topInset + bmp.height
+        if (!safe.intersect(0, topInset, bmp.width, bottom)) return null
         if (safe.width() < 1 || safe.height() < 1) return null
         return runCatching {
-            Bitmap.createBitmap(bmp, safe.left, safe.top, safe.width(), safe.height())
+            Bitmap.createBitmap(bmp, safe.left, safe.top - topInset, safe.width(), safe.height())
         }.getOrNull()
     }
 
@@ -461,7 +546,8 @@ class SnapshotState {
             if (target != null) target.add(box) else lines.add(mutableListOf(box))
         }
         val out = ArrayList<Pair<Rect, String>>()
-        for (line in lines) {
+        val orderedLines = lines.sortedBy { line -> line.minOf { it.rect.top } }
+        for (line in orderedLines) {
             val sorted = line.sortedBy { it.rect.left }
             if (sorted.isEmpty()) continue
             var segment = mutableListOf(sorted.first())
@@ -484,7 +570,30 @@ class SnapshotState {
             }
             addSegment(segment, out)
         }
-        return out
+        // Une líneas consecutivas del mismo párrafo/bloque para traducir frases completas.
+        val merged = ArrayList<Pair<Rect, String>>()
+        for ((rect, text) in out) {
+            val last = merged.lastOrNull()
+            if (last != null) {
+                val lr = last.first
+                val prevText = last.second
+                val h = max(lr.height(), rect.height()).coerceAtLeast(1).toFloat()
+                val gap = (rect.top - lr.bottom).toFloat()
+                val sameLeft = abs(rect.left - lr.left) <= h * 1.6f
+                val heightSimilar = rect.height() >= lr.height() * 0.55f &&
+                    rect.height() <= lr.height() * 1.75f
+                if (gap in (-h * 0.25f)..(h * 1.35f) && sameLeft && heightSimilar &&
+                    prevText.length + text.length < 320
+                ) {
+                    val nr = Rect(lr)
+                    nr.union(rect)
+                    merged[merged.size - 1] = nr to (prevText + " " + text)
+                    continue
+                }
+            }
+            merged.add(rect to text)
+        }
+        return merged
     }
 
     private fun groupRectsIntoLines(items: List<Pair<Rect, String>>): List<Pair<Rect, String>> {
@@ -548,10 +657,12 @@ class SnapshotState {
         val target = Rect(rect)
         if (bmp != null) {
             target.inset(-2, -2)
+            val top = topInset
+            val bottom = topInset + bmp.height
             target.left = target.left.coerceIn(0, bmp.width - 1)
-            target.top = target.top.coerceIn(0, bmp.height - 1)
+            target.top = target.top.coerceIn(top, bottom - 1)
             target.right = target.right.coerceIn(target.left + 1, bmp.width)
-            target.bottom = target.bottom.coerceIn(target.top + 1, bmp.height)
+            target.bottom = target.bottom.coerceIn(target.top + 1, bottom)
         }
         val (bg, fg) = colorsFor(target, rect)
         val patch = TranslationPatch(target, text, bg, fg)
@@ -579,12 +690,17 @@ class SnapshotState {
 
         fun sampleRectBuckets(rect: Rect, steps: Int, border: Boolean): Map<Int, LongArray> {
             val buckets = HashMap<Int, LongArray>()
+            val contentTop = topInset
+            val contentBottom = topInset + bmp.height
             val l = rect.left.coerceIn(0, bmp.width - 1)
-            val t = rect.top.coerceIn(0, bmp.height - 1)
+            val t = rect.top.coerceIn(contentTop, contentBottom - 1)
             val r = rect.right.coerceIn(l + 1, bmp.width)
-            val b = rect.bottom.coerceIn(t + 1, bmp.height)
+            val b = rect.bottom.coerceIn(t + 1, contentBottom)
             fun add(px: Int, py: Int) {
-                val c = bmp.getPixel(px.coerceIn(0, bmp.width - 1), py.coerceIn(0, bmp.height - 1))
+                val c = bmp.getPixel(
+                    px.coerceIn(0, bmp.width - 1),
+                    (py - topInset).coerceIn(0, bmp.height - 1),
+                )
                 val rr = (c shr 16) and 0xFF
                 val gg = (c shr 8) and 0xFF
                 val bb = c and 0xFF
@@ -668,6 +784,7 @@ class SnapshotState {
         generation++
         active = false
         bitmap = null
+        topInset = 0
         nodes = emptyList()
         orderedCache = emptyList()
         clearAllSelections()

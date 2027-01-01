@@ -64,14 +64,14 @@ class SssPreferences(context: Context) {
 
     var translationSource: TranslationSource
         get() = TranslationSource.fromName(prefs.getString(KEY_TRANSLATION_SOURCE, null))
-        set(value) = prefs.edit().putString(KEY_TRANSLATION_SOURCE, value.name).apply()
+        set(value) = prefs.edit().putString(KEY_TRANSLATION_SOURCE, value.code ?: "auto").apply()
 
     var translationTarget: TranslationTarget
         get() = TranslationTarget.fromName(
             prefs.getString(KEY_TRANSLATION_TARGET, null),
             TranslationTarget.defaultTarget(),
         )
-        set(value) = prefs.edit().putString(KEY_TRANSLATION_TARGET, value.name).apply()
+        set(value) = prefs.edit().putString(KEY_TRANSLATION_TARGET, value.code ?: "auto").apply()
 
     var themeMode: ThemeMode
         get() = ThemeMode.fromName(prefs.getString(KEY_THEME_MODE, null))
@@ -80,6 +80,11 @@ class SssPreferences(context: Context) {
     var onboardingDone: Boolean
         get() = prefs.getBoolean(KEY_ONBOARDING_DONE, false)
         set(value) = prefs.edit().putBoolean(KEY_ONBOARDING_DONE, value).apply()
+
+    /** Idioma de la interfaz: "system" o código de idioma (p. ej. "en", "es", "fr"). */
+    var appLanguage: String
+        get() = prefs.getString(KEY_APP_LANGUAGE, "system") ?: "system"
+        set(value) = prefs.edit().putString(KEY_APP_LANGUAGE, value).apply()
 
     // ------------------------------------------------------------- historial
 
@@ -135,6 +140,7 @@ class SssPreferences(context: Context) {
         private const val KEY_TRANSLATION_TARGET = "translation_target"
         private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_ONBOARDING_DONE = "onboarding_done"
+        private const val KEY_APP_LANGUAGE = "app_language"
         private const val KEY_HISTORY = "search_history"
         private const val HISTORY_SEP = "\u001F"
         private const val MAX_HISTORY = 30

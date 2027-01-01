@@ -10,7 +10,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -39,8 +41,11 @@ import com.snakescreensearch.overlay.ui.SnapshotOverlay
 import com.snakescreensearch.prefs.SssPreferences
 import com.snakescreensearch.search.ImageProvider
 import com.snakescreensearch.search.SearchProvider
-import com.snakescreensearch.translation.TranslationClient
+import com.snakescreensearch.translation.LocalTranslator
 import com.snakescreensearch.ui.theme.SssTheme
+import com.snakescreensearch.ui.LocalAppStrings
+import com.snakescreensearch.ui.rememberAppStrings
+import androidx.compose.runtime.CompositionLocalProvider
 import java.io.File
 import java.util.concurrent.Executors
 
@@ -60,6 +65,7 @@ class OverlayService : Service() {
     private lateinit var capsuleState: CapsuleState
     private val snapshotState = SnapshotState()
     private val ocrEngine by lazy { OcrEngine(this) }
+    private val translator by lazy { LocalTranslator(applicationContext) }
     private val ocrExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "sss-ocr").apply { isDaemon = true }
     }
@@ -215,8 +221,10 @@ class OverlayService : Service() {
         if (snapshotState.active) return
 
         val acc = SssAccessibilityService.instance
-        val nodes = acc?.readScreenText().orEmpty()
-        snapshotState.prepare(nodes)
+        val statusBarHeight = systemBarHeight("status_bar_height", 24 * resources.displayMetrics.density)
+        // Solo se usa el OCR local para las cajas de texto; los nodos de accesibilidad
+        // tienen límites imprecisos y provocaban resaltados/traducciones erróneas.
+        snapshotState.prepare(emptyList(), topInset = statusBarHeight)
         snapshotState.provider = prefs.searchProvider
         snapshotState.imageProvider = prefs.imageProvider
         snapshotState.ocrLanguage = prefs.ocrLanguage
@@ -244,9 +252,20 @@ class OverlayService : Service() {
             acc.captureScreenshot { bitmap ->
                 mainHandler.post {
                     if (snapshotState.active) {
-                        snapshotState.bitmap = bitmap
+                        val cropped = if (bitmap != null && bitmap.height > statusBarHeight) {
+                            Bitmap.createBitmap(
+                                bitmap,
+                                0,
+                                statusBarHeight,
+                                bitmap.width,
+                                bitmap.height - statusBarHeight,
+                            )
+                        } else {
+                            bitmap
+                        }
+                        snapshotState.bitmap = cropped
                         showSnapshotWindow()
-                        if (bitmap != null) startOcr(bitmap)
+                        if (cropped != null) startOcr(cropped)
                     }
                 }
             }
@@ -263,9 +282,20 @@ class OverlayService : Service() {
         val languages = prefs.ocrLanguage.tessLanguages
         ocrExecutor.execute {
             val words = runCatching { ocrEngine.recognize(bitmap, languages) }.getOrElse { emptyList() }
+            val offset = snapshotState.topInset
+            val shifted = words.map { node ->
+                node.copy(
+                    bounds = Rect(
+                        node.bounds.left,
+                        node.bounds.top + offset,
+                        node.bounds.right,
+                        node.bounds.bottom + offset,
+                    ),
+                )
+            }
             mainHandler.post {
                 if (snapshotState.active) {
-                    snapshotState.finishOcr(token, words)
+                    snapshotState.finishOcr(token, shifted)
                 } else {
                     snapshotState.failOcr(token)
                 }
@@ -310,6 +340,8 @@ class OverlayService : Service() {
             setViewTreeSavedStateRegistryOwner(lifecycleOwner)
             setViewTreeViewModelStoreOwner(lifecycleOwner)
             setContent {
+                val appStrings = rememberAppStrings(prefs.appLanguage)
+                CompositionLocalProvider(LocalAppStrings provides appStrings) {
                 SssTheme(darkTheme = true) {
                     SnapshotOverlay(
                         snapshot = snapshotState,
@@ -317,7 +349,9 @@ class OverlayService : Service() {
                         onClose = { exitSnapshotMode() },
                         onCopy = { text -> copyToClipboard(text) },
                         onTranslate = { text, source, target ->
-                            TranslationClient.translate(text, source, target)
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                                translator.translate(text, source, target)
+                            }
                         },
                         onOpenTextSearch = { text, provider -> searchOnWeb(text, provider) },
                         onOpenImageSearch = { text, provider -> searchImageOnWeb(text, provider) },
@@ -354,19 +388,11 @@ class OverlayService : Service() {
                         },
                     )
                 }
+                }
             }
         }
         snapshotView = view
         windowManager.addView(view, params)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            view.post {
-                view.windowInsetsController?.let { controller ->
-                    controller.systemBarsBehavior =
-                        WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                    controller.hide(WindowInsets.Type.systemBars())
-                }
-            }
-        }
     }
 
     private fun removeCapsuleWindow() {

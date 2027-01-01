@@ -33,6 +33,16 @@
 - [x] Integración con al menos un proveedor de imágenes
 - [x] Selección de área para búsqueda de imágenes
 
+### Ajustes finos de interacción, idiomas y localización (fase 2)
+- [x] Lazo cerrado = siempre recorte de imagen; línea abierta = selección de palabras bajo el trazo
+- [x] Captura sin barra de estado (recorte + compensación de coordenadas)
+- [x] Menús desplegables de la cápsula conectados a la propia cápsula (proveedores e idiomas)
+- [x] Animación de apertura: círculo asciende desde abajo, se expande a cápsula y luego se revela la captura
+- [x] Traducción 100 % local (diccionario ES↔EN ampliado y frases; sin red) y agrupación por párrafos
+- [x] Proveedores Google para texto e imagen; Yandex texto; catálogo de 249 idiomas en traducción
+- [x] Idioma de la app con catálogo de 249 idiomas y traducciones de interfaz por idioma
+- [x] Compatibilidad de barra de gestos ampliada (Samsung/One UI/A55: detección de modo, insets, tecla Home)
+
 ### Precisión de OCR, selección, traducción y búsqueda (fase 2)
 - [x] OCR con `tessdata_best` (es/en), preprocesado de tema oscuro, escala y filtros de confianza
 - [x] Selección de texto estilo Android con resaltado y asas arrastrables

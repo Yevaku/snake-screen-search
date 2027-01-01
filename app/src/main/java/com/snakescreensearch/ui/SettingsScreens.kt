@@ -19,6 +19,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -28,6 +30,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -40,6 +43,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ManageSearch
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Assistant
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -60,6 +64,7 @@ import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -77,7 +82,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
+import androidx.compose.material3.Text as RawText
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
@@ -90,6 +95,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -102,6 +108,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.snakescreensearch.assist.AssistantRole
+import com.snakescreensearch.i18n.LANGUAGE_CATALOG
 import com.snakescreensearch.ocr.OcrLanguage
 import com.snakescreensearch.overlay.CapsulePosition
 import com.snakescreensearch.overlay.OverlayService
@@ -142,7 +149,9 @@ private fun visualsFor(category: SettingsCategory): CategoryVisuals = when (cate
 fun SettingsRoot(
     prefs: SssPreferences,
     themeMode: ThemeMode,
+    appLanguage: String,
     onThemeModeChange: (ThemeMode) -> Unit,
+    onAppLanguageChange: (String) -> Unit,
     onReplayOnboarding: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -351,6 +360,8 @@ fun SettingsRoot(
                 },
                 themeMode = themeMode,
                 onThemeModeChange = onThemeModeChange,
+                appLanguage = appLanguage,
+                onAppLanguageChange = onAppLanguageChange,
                 history = history,
                 onClearHistory = {
                     prefs.clearHistory()
@@ -385,6 +396,7 @@ private fun SettingsHome(
     onOpenCategory: (SettingsCategory) -> Unit,
 ) {
     val active = overlayEnabled && hasOverlayPermission
+    val strings = LocalAppStrings.current
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -538,24 +550,24 @@ private fun SettingsHome(
         SettingsCategory.entries.forEach { category ->
             val summary = when (category) {
                 SettingsCategory.ACTIVATION -> buildString {
-                    append(position.label)
+                    append(strings.translate(position.label))
                     append(" · ")
                     append(holdTimeMs)
                     append(" ms")
-                    if (!floatingVisible) append(" · botón oculto")
-                    if (isAssistant) append(" · Inicio/gestos listo")
+                    if (!floatingVisible) append(" · ").append(strings.translate("Botón flotante oculto"))
+                    if (isAssistant) append(" · ").append(strings.translate("Inicio / gestos"))
                 }
 
-                SettingsCategory.SEARCH -> "${provider.label} · ${imageProvider.label} (imágenes)"
-                SettingsCategory.LANGUAGES -> "OCR ${ocrLanguage.shortLabel} · Traducir a ${translationTarget.label.lowercase()}"
-                SettingsCategory.APPEARANCE -> "Tema ${themeMode.label.lowercase()}"
+                SettingsCategory.SEARCH -> "${provider.label} · ${imageProvider.label} · ${strings.translate("Imágenes")}"
+                SettingsCategory.LANGUAGES -> "OCR ${ocrLanguage.shortLabel} · ${strings.translate("Traducir hacia")} ${translationTarget.label}"
+                SettingsCategory.APPEARANCE -> "${strings.translate("Tema de la app")}: ${strings.translate(themeMode.label)}"
                 SettingsCategory.HISTORY -> if (history.isEmpty()) {
-                    "Sin búsquedas todavía"
+                    strings.translate("Sin búsquedas todavía")
                 } else {
-                    "${history.size} ${if (history.size == 1) "búsqueda guardada" else "búsquedas guardadas"}"
+                    "${history.size} · ${strings.translate("Historial local")}"
                 }
 
-                SettingsCategory.ABOUT -> "Versión 0.1.0 · Software libre (MIT)"
+                SettingsCategory.ABOUT -> strings.translate("Versión 0.1.0 · Software libre (MIT)")
             }
             CategoryCard(
                 category = category,
@@ -660,6 +672,8 @@ private fun CategoryDetailScreen(
     onTranslationTargetChange: (TranslationTarget) -> Unit,
     themeMode: ThemeMode,
     onThemeModeChange: (ThemeMode) -> Unit,
+    appLanguage: String,
+    onAppLanguageChange: (String) -> Unit,
     history: List<HistoryEntry>,
     onClearHistory: () -> Unit,
     onReplayOnboarding: () -> Unit,
@@ -742,6 +756,8 @@ private fun CategoryDetailScreen(
                 SettingsCategory.APPEARANCE -> AppearanceDetail(
                     themeMode = themeMode,
                     onThemeModeChange = onThemeModeChange,
+                    appLanguage = appLanguage,
+                    onAppLanguageChange = onAppLanguageChange,
                 )
 
                 SettingsCategory.HISTORY -> HistoryDetail(
@@ -1160,6 +1176,7 @@ private fun LanguagesDetail(
         }
     }
 
+    var targetDialogOpen by remember { mutableStateOf(false) }
     SettingCard(
         icon = Icons.Rounded.Translate,
         title = "Traducir hacia",
@@ -1168,18 +1185,28 @@ private fun LanguagesDetail(
         accentContainer = MaterialTheme.colorScheme.tertiaryContainer,
         accentContent = MaterialTheme.colorScheme.onTertiaryContainer,
     ) {
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+        Button(
+            onClick = { targetDialogOpen = true },
+            shape = RoundedCornerShape(50),
+            modifier = Modifier.fillMaxWidth().height(48.dp),
         ) {
-            TranslationTarget.entries.forEach { option ->
-                ExpressiveFilterChip(
-                    selected = translationTarget == option,
-                    onClick = { onTranslationTargetChange(option) },
-                    label = option.label,
-                )
-            }
+            Text("Cambiar idioma")
         }
+    }
+    if (targetDialogOpen) {
+        val options = TranslationTarget.entries.map { target ->
+            (target.code ?: "auto") to target.label
+        }
+        LanguagePickerDialog(
+            title = "Traducir hacia",
+            options = options,
+            selectedCode = translationTarget.code ?: "auto",
+            onSelect = { code ->
+                targetDialogOpen = false
+                TranslationTarget.byCode(if (code == "auto") null else code)?.let(onTranslationTargetChange)
+            },
+            onDismiss = { targetDialogOpen = false },
+        )
     }
 }
 
@@ -1187,7 +1214,50 @@ private fun LanguagesDetail(
 private fun AppearanceDetail(
     themeMode: ThemeMode,
     onThemeModeChange: (ThemeMode) -> Unit,
+    appLanguage: String,
+    onAppLanguageChange: (String) -> Unit,
 ) {
+    var appLanguageDialogOpen by remember { mutableStateOf(false) }
+    val currentLanguageLabel = if (appLanguage == "system") {
+        "Sistema"
+    } else {
+        LANGUAGE_CATALOG.firstOrNull { it.code == appLanguage }?.label
+            ?.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+            ?: appLanguage
+    }
+    SettingCard(
+        icon = Icons.Rounded.Translate,
+        title = "Idioma de la app",
+        subtitle = currentLanguageLabel,
+        polygon = MaterialShapes.Clover4Leaf,
+        accentContainer = MaterialTheme.colorScheme.secondaryContainer,
+        accentContent = MaterialTheme.colorScheme.onSecondaryContainer,
+    ) {
+        Button(
+            onClick = { appLanguageDialogOpen = true },
+            shape = RoundedCornerShape(50),
+            modifier = Modifier.fillMaxWidth().height(48.dp),
+        ) {
+            Text("Cambiar idioma")
+        }
+    }
+    if (appLanguageDialogOpen) {
+        val options = listOf("system" to "Sistema") + LANGUAGE_CATALOG.map { item ->
+            item.code to item.label.replaceFirstChar { ch ->
+                if (ch.isLowerCase()) ch.titlecase() else ch.toString()
+            }
+        }
+        LanguagePickerDialog(
+            title = "Idioma de la app",
+            options = options,
+            selectedCode = appLanguage,
+            onSelect = { code ->
+                appLanguageDialogOpen = false
+                onAppLanguageChange(code)
+            },
+            onDismiss = { appLanguageDialogOpen = false },
+        )
+    }
     SettingCard(
         icon = Icons.Rounded.Palette,
         title = "Tema de la app",
@@ -1298,6 +1368,65 @@ private fun HistoryDetail(
             }
         }
     }
+}
+
+@Composable
+private fun LanguagePickerDialog(
+    title: String,
+    options: List<Pair<String, String>>,
+    selectedCode: String,
+    onSelect: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                options.forEach { (code, label) ->
+                    val selected = code == selectedCode
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(
+                                if (selected) MaterialTheme.colorScheme.secondaryContainer
+                                else MaterialTheme.colorScheme.surface,
+                            )
+                            .clickable { onSelect(code) }
+                            .padding(horizontal = 12.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        RawText(
+                            text = label,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (selected) MaterialTheme.colorScheme.onSecondaryContainer
+                            else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (selected) {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Cerrar") }
+        },
+    )
 }
 
 @Composable

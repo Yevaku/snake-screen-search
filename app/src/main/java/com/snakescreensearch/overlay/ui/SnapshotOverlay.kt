@@ -6,7 +6,11 @@ import android.graphics.Bitmap
 import android.graphics.Rect
 import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
@@ -46,6 +50,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -77,7 +83,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
+import com.snakescreensearch.ui.LocalAppStrings
+import com.snakescreensearch.ui.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -91,6 +98,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -102,6 +110,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -303,7 +312,32 @@ fun SnapshotOverlay(
 
     val visibilityState = remember { MutableTransitionState(false) }
     var pendingExitAction by remember { mutableStateOf<(() -> Unit)?>(null) }
-    LaunchedEffect(Unit) { visibilityState.targetState = true }
+    val introRise = remember { Animatable(0f) }
+    val introExpand = remember { Animatable(0f) }
+    val introRiseSpec = MaterialTheme.motionScheme.fastSpatialSpec<Float>()
+    val introExpandSpec = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
+    var captureRevealed by remember { mutableStateOf(false) }
+    val captureAlpha by animateFloatAsState(
+        targetValue = if (captureRevealed) 1f else 0f,
+        animationSpec = tween(durationMillis = 180),
+        label = "capture_alpha",
+    )
+
+    LaunchedEffect(Unit) {
+        visibilityState.targetState = true
+        if (reducedMotion) {
+            introRise.snapTo(1f)
+            introExpand.snapTo(1f)
+            captureRevealed = true
+        } else {
+            // 1) la cápsula asciende como círculo desde debajo de la pantalla;
+            // 2) se expande hasta la cápsula normal;
+            // 3) solo entonces se revela la captura congelada.
+            introRise.animateTo(1f, animationSpec = introRiseSpec)
+            introExpand.animateTo(1f, animationSpec = introExpandSpec)
+            captureRevealed = true
+        }
+    }
     LaunchedEffect(visibilityState.isIdle, visibilityState.currentState, pendingExitAction) {
         if (visibilityState.isIdle && !visibilityState.currentState) {
             pendingExitAction?.invoke()
@@ -325,7 +359,7 @@ fun SnapshotOverlay(
     val handleColor = MaterialTheme.colorScheme.primary
 
     LaunchedEffect(selection) { selection?.let { query = it.text } }
-    LaunchedEffect(imageSelection) { imageSelection?.let { if (it.ocrText.isNotBlank()) query = it.ocrText } }
+    LaunchedEffect(imageSelection) { imageSelection?.let { query = it.ocrText } }
 
     val defaultEffects = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
     val defaultSpatial = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
@@ -428,40 +462,58 @@ fun SnapshotOverlay(
 
     AnimatedVisibility(
         visibleState = visibilityState,
-        enter = if (reducedMotion) EnterTransition.None else {
-            fadeIn(defaultEffects) + scaleIn(
-                animationSpec = defaultSpatial,
-                initialScale = 0.92f,
-                transformOrigin = capsuleTransformOrigin(position),
-            )
-        },
+        enter = EnterTransition.None,
         exit = if (reducedMotion) ExitTransition.None else {
             fadeOut(defaultEffects) + scaleOut(
                 animationSpec = defaultSpatial,
-                targetScale = 0.92f,
+                targetScale = 0.94f,
                 transformOrigin = capsuleTransformOrigin(position),
             )
         },
     ) {
-        BoxWithConstraints(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = captureAlpha)),
+        ) {
             val screenW = constraints.maxWidth
             val screenH = constraints.maxHeight
             val maxPanelHeight = (maxHeight * 0.72f).coerceIn(280.dp, 680.dp)
+            val capsuleAlign = when (position) {
+                CapsulePosition.RIGHT -> Alignment.CenterEnd
+                CapsulePosition.LEFT -> Alignment.CenterStart
+                CapsulePosition.TOP -> Alignment.TopCenter
+                CapsulePosition.BOTTOM -> Alignment.BottomCenter
+            }
+            val imeBottomDp = with(density) { WindowInsets.ime.getBottom(density).toDp() }
+            val capsulePadding = when (position) {
+                CapsulePosition.RIGHT -> PaddingValues(end = 8.dp)
+                CapsulePosition.LEFT -> PaddingValues(start = 8.dp)
+                CapsulePosition.TOP -> PaddingValues(top = 64.dp)
+                CapsulePosition.BOTTOM -> PaddingValues(bottom = 28.dp + imeBottomDp)
+            }
 
             val bmp = snapshot.bitmap
             if (bmp != null) {
+                val topInsetDp = with(density) { snapshot.topInset.toDp() }
                 Image(
                     bitmap = bmp.asImageBitmap(),
                     contentDescription = "Captura de pantalla",
                     contentScale = ContentScale.FillBounds,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(top = topInsetDp)
+                        .graphicsLayer { alpha = captureAlpha },
                 )
             }
 
             Canvas(
                 modifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(snapshot) {
+                    .graphicsLayer { alpha = captureAlpha }
+                    .then(
+                        if (captureRevealed) {
+                            Modifier.pointerInput(snapshot) {
                         val slop = viewConfiguration.touchSlop
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
@@ -513,7 +565,7 @@ fun SnapshotOverlay(
 
                             when (val finalMode = mode) {
                                 is PointerMode.Lasso -> {
-                                    snapshot.finishLasso()
+                                    snapshot.finishLasso(closeThresholdPx = 36.dp.toPx())
                                     snapshot.selection?.let { query = it.text }
                                     snapshot.imageSelection?.let { query = it.ocrText }
                                 }
@@ -541,7 +593,11 @@ fun SnapshotOverlay(
                                 }
                             }
                         }
-                    },
+                    }
+                        } else {
+                            Modifier
+                        },
+                    ),
             ) {
                 drawRect(
                     brush = Brush.radialGradient(
@@ -664,18 +720,20 @@ fun SnapshotOverlay(
                 }
             }
 
-            CornerButton(
-                icon = Icons.Rounded.Close,
-                description = "Cerrar",
-                onClick = { requestExit(onClose) },
-                modifier = Modifier.align(Alignment.TopStart).padding(start = 12.dp, top = 40.dp),
-            )
-            CornerButton(
-                icon = Icons.Rounded.Settings,
-                description = "Ajustes de SSS",
-                onClick = { requestExit(onOpenSettings) },
-                modifier = Modifier.align(Alignment.TopEnd).padding(end = 12.dp, top = 40.dp),
-            )
+            if (captureRevealed) {
+                CornerButton(
+                    icon = Icons.Rounded.Close,
+                    description = "Cerrar",
+                    onClick = { requestExit(onClose) },
+                    modifier = Modifier.align(Alignment.TopStart).padding(start = 12.dp, top = 40.dp),
+                )
+                CornerButton(
+                    icon = Icons.Rounded.Settings,
+                    description = "Ajustes de SSS",
+                    onClick = { requestExit(onOpenSettings) },
+                    modifier = Modifier.align(Alignment.TopEnd).padding(end = 12.dp, top = 40.dp),
+                )
+            }
 
             // Toolbar flotante de selección.
             val activeBounds = selection?.bounds ?: imageSelection?.rect
@@ -685,7 +743,7 @@ fun SnapshotOverlay(
                 else -> 112
             }
             AnimatedVisibility(
-                visible = activeBounds != null,
+                visible = captureRevealed && activeBounds != null,
                 enter = if (reducedMotion) EnterTransition.None else {
                     scaleIn(fastSpatial, initialScale = 0.85f) + fadeIn(fastEffects)
                 },
@@ -744,19 +802,6 @@ fun SnapshotOverlay(
             }
 
             // Cápsula base / cápsula de traducción.
-            val capsuleAlign = when (position) {
-                CapsulePosition.RIGHT -> Alignment.CenterEnd
-                CapsulePosition.LEFT -> Alignment.CenterStart
-                CapsulePosition.TOP -> Alignment.TopCenter
-                CapsulePosition.BOTTOM -> Alignment.BottomCenter
-            }
-            val imeBottomDp = with(density) { WindowInsets.ime.getBottom(density).toDp() }
-            val capsulePadding = when (position) {
-                CapsulePosition.RIGHT -> PaddingValues(end = 8.dp)
-                CapsulePosition.LEFT -> PaddingValues(start = 8.dp)
-                CapsulePosition.TOP -> PaddingValues(top = 64.dp)
-                CapsulePosition.BOTTOM -> PaddingValues(bottom = 28.dp + imeBottomDp)
-            }
             val capsuleEnter = if (reducedMotion) EnterTransition.None else {
                 fadeIn(defaultEffects) + when (position) {
                     CapsulePosition.RIGHT -> slideInHorizontally(defaultSpatialInt) { it }
@@ -773,9 +818,17 @@ fun SnapshotOverlay(
                     CapsulePosition.BOTTOM -> slideOutVertically(defaultSpatialInt) { it }
                 }
             }
+            if (!captureRevealed) {
+                IntroCapsule(
+                    riseProgress = introRise.value,
+                    expandProgress = introExpand.value,
+                    screenH = screenH,
+                    modifier = Modifier.align(capsuleAlign).padding(capsulePadding),
+                )
+            }
             AnimatedVisibility(
-                visible = visibilityState.targetState,
-                enter = capsuleEnter,
+                visible = visibilityState.targetState && captureRevealed,
+                enter = fadeIn(fastEffects),
                 exit = capsuleExit,
                 modifier = Modifier.align(capsuleAlign).padding(capsulePadding),
             ) {
@@ -805,6 +858,8 @@ fun SnapshotOverlay(
                                 retranslateAll()
                             },
                             loading = translationLoading,
+                            reducedMotion = reducedMotion,
+                            expandUp = position != CapsulePosition.TOP,
                             onExit = { exitTranslationMode() },
                             modifier = Modifier.width(336.dp),
                         )
@@ -856,6 +911,7 @@ fun SnapshotOverlay(
                                 if (snapshot.translationActive) exitTranslationMode()
                                 else enterTranslationMode(selectionOnly = snapshot.selection != null)
                             },
+                            expandUp = position != CapsulePosition.TOP,
                             modifier = Modifier.width(336.dp),
                         )
                     }
@@ -879,7 +935,7 @@ fun SnapshotOverlay(
                 CapsulePosition.LEFT, CapsulePosition.RIGHT -> PaddingValues(bottom = 24.dp + imeBottomDp)
             }
             AnimatedVisibility(
-                visible = resultsVisible && currentResults != null,
+                visible = captureRevealed && resultsVisible && currentResults != null,
                 enter = panelEnter,
                 exit = panelExit,
                 modifier = Modifier.align(panelAlign).padding(panelPadding).padding(horizontal = 10.dp),
@@ -1027,6 +1083,64 @@ private fun buildPath(points: List<Offset>): Path {
 }
 
 @Composable
+private fun IntroCapsule(
+    riseProgress: Float,
+    expandProgress: Float,
+    screenH: Int,
+    modifier: Modifier = Modifier,
+) {
+    val density = LocalDensity.current
+    val startWidth = 52.dp
+    val endWidth = 336.dp
+    val width = with(density) {
+        (startWidth.toPx() + (endWidth.toPx() - startWidth.toPx()) * expandProgress.coerceIn(0f, 1f))
+            .toDp()
+    }
+    val bg by animateColorAsState(
+        targetValue = lerp(
+            MaterialTheme.colorScheme.primaryContainer,
+            MaterialTheme.colorScheme.surfaceContainerHigh,
+            expandProgress.coerceIn(0f, 1f),
+        ),
+        label = "intro_capsule_bg",
+    )
+    val fg by animateColorAsState(
+        targetValue = lerp(
+            MaterialTheme.colorScheme.onPrimaryContainer,
+            MaterialTheme.colorScheme.onSurface,
+            expandProgress.coerceIn(0f, 1f),
+        ),
+        label = "intro_capsule_fg",
+    )
+    val settleDistance = screenH * (1f - riseProgress.coerceIn(0f, 1f))
+    Surface(
+        modifier = modifier
+            .width(width)
+            .height(54.dp)
+            .graphicsLayer { translationY = settleDistance },
+        shape = RoundedCornerShape(50),
+        color = bg,
+        contentColor = fg,
+        tonalElevation = 4.dp,
+        shadowElevation = 10.dp,
+    ) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = Icons.Rounded.Search,
+                contentDescription = null,
+                modifier = Modifier
+                    .size(24.dp)
+                    .graphicsLayer {
+                        alpha = (1f - expandProgress * 1.15f).coerceIn(0f, 1f)
+                        scaleX = 1f + expandProgress * 0.25f
+                        scaleY = 1f + expandProgress * 0.25f
+                    },
+            )
+        }
+    }
+}
+
+@Composable
 private fun CornerButton(
     icon: ImageVector,
     description: String,
@@ -1086,7 +1200,7 @@ private fun ToolbarButton(
     }
 }
 
-/** Cápsula base: proveedor (lista vertical) + barra de búsqueda + traducir. */
+/** Cápsula base: proveedor (lista vertical conectada) + barra de búsqueda + traducir. */
 @Composable
 private fun SearchCapsule(
     query: String,
@@ -1100,24 +1214,73 @@ private fun SearchCapsule(
     onImageProviderSelected: (ImageProvider) -> Unit,
     onSubmit: () -> Unit,
     onTranslate: () -> Unit,
+    expandUp: Boolean,
     modifier: Modifier = Modifier,
 ) {
     var providerMenuOpen by remember { mutableStateOf(false) }
     val isImage = searchMode == SearchMode.IMAGE
     val badge = if (isImage) imageProvider.badge else textProvider.badge
     val providerLabel = if (isImage) imageProvider.label else textProvider.label
+    val menuEnter = if (reducedMotion) EnterTransition.None else {
+        expandVertically(
+            animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
+            expandFrom = if (expandUp) Alignment.Bottom else Alignment.Top,
+        ) + fadeIn(MaterialTheme.motionScheme.fastEffectsSpec())
+    }
+    val menuExit = if (reducedMotion) ExitTransition.None else {
+        shrinkVertically(
+            animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
+            shrinkTowards = if (expandUp) Alignment.Bottom else Alignment.Top,
+        ) + fadeOut(MaterialTheme.motionScheme.fastEffectsSpec())
+    }
     Surface(
-        modifier = modifier.height(54.dp),
-        shape = RoundedCornerShape(50),
+        modifier = modifier.animateContentSize(),
+        shape = if (providerMenuOpen) RoundedCornerShape(28.dp) else RoundedCornerShape(50),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         tonalElevation = 4.dp,
         shadowElevation = 10.dp,
     ) {
-        Row(
-            modifier = Modifier.fillMaxSize().padding(horizontal = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            AnimatedVisibility(
+                visible = providerMenuOpen && expandUp,
+                enter = menuEnter,
+                exit = menuExit,
+            ) {
+                CapsuleOptionsList(
+                    if (isImage) {
+                        ImageProvider.entries.map { option ->
+                            CapsuleOption(
+                                label = option.label,
+                                selected = option == imageProvider,
+                                badge = option.badge,
+                                selectedColor = MaterialTheme.colorScheme.tertiary,
+                                onClick = {
+                                    onImageProviderSelected(option)
+                                    providerMenuOpen = false
+                                },
+                            )
+                        }
+                    } else {
+                        SearchProvider.entries.map { option ->
+                            CapsuleOption(
+                                label = option.label,
+                                selected = option == textProvider,
+                                badge = option.badge,
+                                selectedColor = MaterialTheme.colorScheme.primary,
+                                onClick = {
+                                    onTextProviderSelected(option)
+                                    providerMenuOpen = false
+                                },
+                            )
+                        }
+                    },
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth().height(54.dp).padding(horizontal = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Box(
                     modifier = Modifier
                         .size(36.dp)
@@ -1126,7 +1289,7 @@ private fun SearchCapsule(
                             if (isImage) MaterialTheme.colorScheme.tertiaryContainer
                             else MaterialTheme.colorScheme.primaryContainer,
                         )
-                        .clickable { providerMenuOpen = true },
+                        .clickable { providerMenuOpen = !providerMenuOpen },
                     contentAlignment = Alignment.Center,
                 ) {
                     if (ocrRunning && !isImage) {
@@ -1154,20 +1317,63 @@ private fun SearchCapsule(
                         )
                     }
                 }
-                DropdownMenu(
-                    expanded = providerMenuOpen,
-                    onDismissRequest = { providerMenuOpen = false },
-                ) {
+
+                BasicTextField(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
+                    singleLine = true,
+                    textStyle = TextStyle(
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontSize = 15.sp,
+                    ),
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { onSubmit() }),
+                    decorationBox = { inner ->
+                        Box(contentAlignment = Alignment.CenterStart) {
+                            if (query.isEmpty()) {
+                                val appStrings = LocalAppStrings.current
+                                Text(
+                                    text = when {
+                                        ocrRunning && !isImage -> appStrings.translate("Detectando texto…")
+                                        isImage -> appStrings.translate("Buscar imagen") + " · $providerLabel"
+                                        else -> appStrings.translate("Buscar") + " · $providerLabel"
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            inner()
+                        }
+                    },
+                )
+
+                IconButton(onClick = onTranslate, modifier = Modifier.size(40.dp)) {
+                    Icon(
+                        imageVector = Icons.Rounded.Translate,
+                        contentDescription = "Traducir",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+            }
+
+            AnimatedVisibility(
+                visible = providerMenuOpen && !expandUp,
+                enter = menuEnter,
+                exit = menuExit,
+            ) {
+                CapsuleOptionsList(
                     if (isImage) {
-                        ImageProvider.entries.forEach { option ->
-                            DropdownMenuItem(
-                                text = { Text(option.label) },
-                                leadingIcon = {
-                                    ProviderBadge(option.badge, selected = option == imageProvider, selectedColor = MaterialTheme.colorScheme.tertiary)
-                                },
-                                trailingIcon = if (option == imageProvider) {
-                                    { Icon(Icons.Rounded.Check, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary) }
-                                } else null,
+                        ImageProvider.entries.map { option ->
+                            CapsuleOption(
+                                label = option.label,
+                                selected = option == imageProvider,
+                                badge = option.badge,
+                                selectedColor = MaterialTheme.colorScheme.tertiary,
                                 onClick = {
                                     onImageProviderSelected(option)
                                     providerMenuOpen = false
@@ -1175,128 +1381,213 @@ private fun SearchCapsule(
                             )
                         }
                     } else {
-                        SearchProvider.entries.forEach { option ->
-                            DropdownMenuItem(
-                                text = { Text(option.label) },
-                                leadingIcon = {
-                                    ProviderBadge(option.badge, selected = option == textProvider, selectedColor = MaterialTheme.colorScheme.primary)
-                                },
-                                trailingIcon = if (option == textProvider) {
-                                    { Icon(Icons.Rounded.Check, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary) }
-                                } else null,
+                        SearchProvider.entries.map { option ->
+                            CapsuleOption(
+                                label = option.label,
+                                selected = option == textProvider,
+                                badge = option.badge,
+                                selectedColor = MaterialTheme.colorScheme.primary,
                                 onClick = {
                                     onTextProviderSelected(option)
                                     providerMenuOpen = false
                                 },
                             )
                         }
-                    }
-                }
-            }
-
-            BasicTextField(
-                value = query,
-                onValueChange = onQueryChange,
-                modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
-                singleLine = true,
-                textStyle = TextStyle(
-                    color = MaterialTheme.colorScheme.onSurface,
-                    fontSize = 15.sp,
-                ),
-                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { onSubmit() }),
-                decorationBox = { inner ->
-                    Box(contentAlignment = Alignment.CenterStart) {
-                        if (query.isEmpty()) {
-                            Text(
-                                text = when {
-                                    ocrRunning && !isImage -> "Detectando texto…"
-                                    isImage -> "Buscar imagen en $providerLabel"
-                                    else -> "Buscar en $providerLabel"
-                                },
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        inner()
-                    }
-                },
-            )
-
-            IconButton(onClick = onTranslate, modifier = Modifier.size(40.dp)) {
-                Icon(
-                    imageVector = Icons.Rounded.Translate,
-                    contentDescription = "Traducir",
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(22.dp),
+                    },
                 )
             }
         }
     }
 }
 
+private data class CapsuleOption(
+    val label: String,
+    val selected: Boolean,
+    val badge: String,
+    val selectedColor: Color,
+    val onClick: () -> Unit,
+)
+
 @Composable
-private fun ProviderBadge(
-    badge: String,
-    selected: Boolean,
-    selectedColor: Color,
-) {
-    Box(
+private fun CapsuleOptionsList(options: List<CapsuleOption>) {
+    LazyColumn(
         modifier = Modifier
-            .size(28.dp)
-            .clip(CircleShape)
-            .background(if (selected) selectedColor else MaterialTheme.colorScheme.surfaceContainerHighest),
-        contentAlignment = Alignment.Center,
+            .fillMaxWidth()
+            .heightIn(max = 300.dp)
+            .padding(horizontal = 6.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
+        items(options) { option ->
+            CapsuleOptionRow(
+                label = option.label,
+                selected = option.selected,
+                badge = option.badge,
+                selectedColor = option.selectedColor,
+                onClick = option.onClick,
+            )
+        }
+    }
+}
+
+@Composable
+private fun CapsuleOptionRow(
+    label: String,
+    selected: Boolean,
+    badge: String,
+    selectedColor: Color,
+    onClick: () -> Unit,
+) {
+    val container = if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent
+    val contentColor = if (selected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(container)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(28.dp)
+                .clip(CircleShape)
+                .background(if (selected) selectedColor else MaterialTheme.colorScheme.surfaceContainerHighest),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = badge,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         Text(
-            text = badge,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.Bold,
-            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = contentColor,
+            modifier = Modifier.weight(1f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
+        if (selected) {
+            Icon(
+                imageVector = Icons.Rounded.Check,
+                contentDescription = "Seleccionado",
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(18.dp),
+            )
+        }
     }
 }
 
 /** Cápsula en modo traducción: origen -> destino + botón para salir. */
+private enum class LanguageMenu { SOURCE, TARGET }
+
 @Composable
 private fun TranslationCapsule(
     source: TranslationSource,
     target: TranslationTarget,
     detectedLabel: String,
     loading: Boolean,
+    reducedMotion: Boolean,
+    expandUp: Boolean,
     onSourceChange: (TranslationSource) -> Unit,
     onTargetChange: (TranslationTarget) -> Unit,
     onExit: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var sourceMenuOpen by remember { mutableStateOf(false) }
-    var targetMenuOpen by remember { mutableStateOf(false) }
+    var openMenu by remember { mutableStateOf<LanguageMenu?>(null) }
+    val appStrings = LocalAppStrings.current
+    val detectedTranslated = if (detectedLabel.isBlank()) "" else appStrings.translate(detectedLabel)
     val sourceLabel = when (source) {
-        TranslationSource.AUTO -> if (detectedLabel.isBlank()) "Auto" else "Auto · $detectedLabel"
+        TranslationSource.AUTO -> if (detectedTranslated.isBlank()) appStrings.translate("Auto") else "${appStrings.translate("Auto")} · $detectedTranslated"
         else -> source.label
     }
     val targetLabel = target.label
+    val menuEnter = if (reducedMotion) EnterTransition.None else {
+        expandVertically(
+            animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
+            expandFrom = if (expandUp) Alignment.Bottom else Alignment.Top,
+        ) + fadeIn(MaterialTheme.motionScheme.fastEffectsSpec())
+    }
+    val menuExit = if (reducedMotion) ExitTransition.None else {
+        shrinkVertically(
+            animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
+            shrinkTowards = if (expandUp) Alignment.Bottom else Alignment.Top,
+        ) + fadeOut(MaterialTheme.motionScheme.fastEffectsSpec())
+    }
     Surface(
-        modifier = modifier.height(54.dp),
-        shape = RoundedCornerShape(50),
+        modifier = modifier.animateContentSize(),
+        shape = if (openMenu != null) RoundedCornerShape(28.dp) else RoundedCornerShape(50),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         tonalElevation = 4.dp,
         shadowElevation = 10.dp,
     ) {
-        Row(
-            modifier = Modifier.fillMaxSize().padding(horizontal = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Box(modifier = Modifier.weight(1f)) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            if (expandUp) {
+                AnimatedVisibility(
+                    visible = openMenu != null,
+                    enter = menuEnter,
+                    exit = menuExit,
+                ) {
+                    AnimatedContent(
+                        targetState = openMenu,
+                        transitionSpec = {
+                            EnterTransition.None togetherWith ExitTransition.None
+                        },
+                        label = "language_menu",
+                    ) { menu ->
+                        when (menu) {
+                            LanguageMenu.SOURCE -> CapsuleOptionsList(
+                                TranslationSource.entries.map { option ->
+                                    val label = if (option == TranslationSource.AUTO && detectedTranslated.isNotBlank()) {
+                                        "${appStrings.translate("Auto")} · $detectedTranslated"
+                                    } else option.label
+                                    CapsuleOption(
+                                        label = label,
+                                        selected = option == source,
+                                        badge = option.code?.take(2)?.uppercase() ?: "A",
+                                        selectedColor = MaterialTheme.colorScheme.primary,
+                                        onClick = {
+                                            openMenu = null
+                                            if (option != source) onSourceChange(option)
+                                        },
+                                    )
+                                },
+                            )
+                            LanguageMenu.TARGET -> CapsuleOptionsList(
+                                TranslationTarget.entries.map { option ->
+                                    CapsuleOption(
+                                        label = option.label,
+                                        selected = option == target,
+                                        badge = option.code?.take(2)?.uppercase() ?: "S",
+                                        selectedColor = MaterialTheme.colorScheme.tertiary,
+                                        onClick = {
+                                            openMenu = null
+                                            if (option != target) onTargetChange(option)
+                                        },
+                                    )
+                                },
+                            )
+                            null -> Unit
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth().height(54.dp).padding(horizontal = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
                 Surface(
-                    onClick = { sourceMenuOpen = true },
+                    onClick = { openMenu = if (openMenu == LanguageMenu.SOURCE) null else LanguageMenu.SOURCE },
                     shape = RoundedCornerShape(50),
                     color = MaterialTheme.colorScheme.primaryContainer,
                     contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.weight(1f),
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
@@ -1312,41 +1603,20 @@ private fun TranslationCapsule(
                         Icon(Icons.Rounded.ArrowDropDown, null, Modifier.size(18.dp))
                     }
                 }
-                DropdownMenu(
-                    expanded = sourceMenuOpen,
-                    onDismissRequest = { sourceMenuOpen = false },
-                ) {
-                    TranslationSource.entries.forEach { option ->
-                        val label = if (option == TranslationSource.AUTO && detectedLabel.isNotBlank()) {
-                            "Auto · $detectedLabel"
-                        } else option.label
-                        DropdownMenuItem(
-                            text = { Text(label) },
-                            trailingIcon = if (option == source) {
-                                { Icon(Icons.Rounded.Check, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary) }
-                            } else null,
-                            onClick = {
-                                sourceMenuOpen = false
-                                if (option != source) onSourceChange(option)
-                            },
-                        )
-                    }
-                }
-            }
 
-            Icon(
-                imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(16.dp),
-            )
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp),
+                )
 
-            Box(modifier = Modifier.weight(1f)) {
                 Surface(
-                    onClick = { targetMenuOpen = true },
+                    onClick = { openMenu = if (openMenu == LanguageMenu.TARGET) null else LanguageMenu.TARGET },
                     shape = RoundedCornerShape(50),
                     color = MaterialTheme.colorScheme.tertiaryContainer,
                     contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                    modifier = Modifier.weight(1f),
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
@@ -1362,38 +1632,72 @@ private fun TranslationCapsule(
                         Icon(Icons.Rounded.ArrowDropDown, null, Modifier.size(18.dp))
                     }
                 }
-                DropdownMenu(
-                    expanded = targetMenuOpen,
-                    onDismissRequest = { targetMenuOpen = false },
-                ) {
-                    TranslationTarget.entries.forEach { option ->
-                        DropdownMenuItem(
-                            text = { Text(option.label) },
-                            trailingIcon = if (option == target) {
-                                { Icon(Icons.Rounded.Check, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary) }
-                            } else null,
-                            onClick = {
-                                targetMenuOpen = false
-                                if (option != target) onTargetChange(option)
-                            },
+
+                IconButton(onClick = onExit, modifier = Modifier.size(40.dp)) {
+                    if (loading) {
+                        LoadingIndicator(
+                            modifier = Modifier.size(22.dp),
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.Translate,
+                            contentDescription = "Salir de traducción",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(22.dp),
                         )
                     }
                 }
             }
 
-            IconButton(onClick = onExit, modifier = Modifier.size(40.dp)) {
-                if (loading) {
-                    LoadingIndicator(
-                        modifier = Modifier.size(22.dp),
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                } else {
-                    Icon(
-                        imageVector = Icons.Rounded.Translate,
-                        contentDescription = "Salir de traducción",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(22.dp),
-                    )
+            if (!expandUp) {
+                AnimatedVisibility(
+                    visible = openMenu != null,
+                    enter = menuEnter,
+                    exit = menuExit,
+                ) {
+                    AnimatedContent(
+                        targetState = openMenu,
+                        transitionSpec = {
+                            EnterTransition.None togetherWith ExitTransition.None
+                        },
+                        label = "language_menu_down",
+                    ) { menu ->
+                        when (menu) {
+                            LanguageMenu.SOURCE -> CapsuleOptionsList(
+                                TranslationSource.entries.map { option ->
+                                    val label = if (option == TranslationSource.AUTO && detectedTranslated.isNotBlank()) {
+                                        "${appStrings.translate("Auto")} · $detectedTranslated"
+                                    } else option.label
+                                    CapsuleOption(
+                                        label = label,
+                                        selected = option == source,
+                                        badge = option.code?.take(2)?.uppercase() ?: "A",
+                                        selectedColor = MaterialTheme.colorScheme.primary,
+                                        onClick = {
+                                            openMenu = null
+                                            if (option != source) onSourceChange(option)
+                                        },
+                                    )
+                                },
+                            )
+                            LanguageMenu.TARGET -> CapsuleOptionsList(
+                                TranslationTarget.entries.map { option ->
+                                    CapsuleOption(
+                                        label = option.label,
+                                        selected = option == target,
+                                        badge = option.code?.take(2)?.uppercase() ?: "S",
+                                        selectedColor = MaterialTheme.colorScheme.tertiary,
+                                        onClick = {
+                                            openMenu = null
+                                            if (option != target) onTargetChange(option)
+                                        },
+                                    )
+                                },
+                            )
+                            null -> Unit
+                        }
+                    }
                 }
             }
         }
@@ -1508,7 +1812,7 @@ private fun SearchResultsPanel(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Button(onClick = onOpenInBrowser, modifier = Modifier.fillMaxWidth()) {
-                            Text("Abrir en $providerLabel")
+                            Text(LocalAppStrings.current.translate("Abrir") + " · $providerLabel")
                         }
                     }
 
@@ -1540,7 +1844,7 @@ private fun SearchResultsPanel(
                             )
                         }
                         TextButton(onClick = onOpenInBrowser, modifier = Modifier.fillMaxWidth()) {
-                            Text("Abrir en $providerLabel")
+                            Text(LocalAppStrings.current.translate("Abrir") + " · $providerLabel")
                         }
                     }
                 }

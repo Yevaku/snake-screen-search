@@ -4,6 +4,8 @@ import android.accessibilityservice.AccessibilityService
 import android.graphics.Bitmap
 import android.graphics.Rect
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.view.Display
 import android.view.KeyEvent
@@ -28,6 +30,9 @@ import com.snakescreensearch.prefs.SssPreferences
 class SssAccessibilityService : AccessibilityService() {
 
     private var assistDownAt = 0L
+    private var homeLongPressed = false
+    private var homeRunnable: Runnable? = null
+    private val handler = Handler(Looper.getMainLooper())
 
     private var gestureBar: GestureBarTouchView? = null
 
@@ -37,19 +42,28 @@ class SssAccessibilityService : AccessibilityService() {
         addGestureBar()
     }
 
+    private fun isGestureNavigation(): Boolean {
+        val resId = resources.getIdentifier("config_navBarInteractionMode", "integer", "android")
+        val resMode = if (resId > 0) runCatching { resources.getInteger(resId) }.getOrDefault(-1) else -1
+        val secureMode = runCatching {
+            android.provider.Settings.Secure.getInt(contentResolver, "navigation_mode", -1)
+        }.getOrDefault(-1)
+        val sysMode = runCatching {
+            android.provider.Settings.System.getInt(contentResolver, "navigation_mode", -1)
+        }.getOrDefault(-1)
+        return resMode == 2 || secureMode == 2 || sysMode == 2
+    }
+
     private fun addGestureBar() {
         if (gestureBar != null) return
-        val navMode = runCatching {
-            android.provider.Settings.Secure.getInt(contentResolver, "navigation_mode", 0)
-        }.getOrDefault(0)
-        if (navMode != 2) return
+        if (!isGestureNavigation()) return
         val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         val density = resources.displayMetrics.density
         val navId = resources.getIdentifier("navigation_bar_height", "dimen", "android")
         val navH = if (navId > 0) resources.getDimensionPixelSize(navId) else (24 * density).toInt()
         val params = WindowManager.LayoutParams(
-            (176 * density).toInt(),
-            navH + (4 * density).toInt(),
+            (240 * density).toInt(),
+            navH + (20 * density).toInt(),
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
@@ -57,6 +71,11 @@ class SssAccessibilityService : AccessibilityService() {
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                fitInsetsTypes = 0
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            }
         }
         val view = GestureBarTouchView(
             context = this,
@@ -69,6 +88,22 @@ class SssAccessibilityService : AccessibilityService() {
         runCatching { wm.addView(view, params) }
     }
 
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        removeGestureBar()
+        addGestureBar()
+    }
+
+    private fun removeGestureBar() {
+        gestureBar?.release()
+        gestureBar?.let { view ->
+            runCatching {
+                (getSystemService(Context.WINDOW_SERVICE) as WindowManager).removeViewImmediate(view)
+            }
+        }
+        gestureBar = null
+    }
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
 
     override fun onInterrupt() = Unit
@@ -79,13 +114,8 @@ class SssAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
-        gestureBar?.release()
-        gestureBar?.let { view ->
-            runCatching {
-                (getSystemService(Context.WINDOW_SERVICE) as WindowManager).removeViewImmediate(view)
-            }
-        }
-        gestureBar = null
+        handler.removeCallbacksAndMessages(null)
+        removeGestureBar()
         if (instance === this) instance = null
         super.onDestroy()
     }
@@ -96,6 +126,34 @@ class SssAccessibilityService : AccessibilityService() {
      * gesto de asistente llega por AssistActivity, no por aquí.)
      */
     override fun onKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode == KeyEvent.KEYCODE_HOME) {
+            when (event.action) {
+                KeyEvent.ACTION_DOWN -> {
+                    if (event.repeatCount == 0) {
+                        homeLongPressed = false
+                        val hold = SssPreferences(this).holdTimeMs.toLong().coerceAtLeast(150L)
+                        val runnable = Runnable {
+                            if (!homeLongPressed) {
+                                homeLongPressed = true
+                                OverlayService.requestSnapshot(this)
+                            }
+                        }
+                        homeRunnable = runnable
+                        handler.postDelayed(runnable, hold)
+                    }
+                    return true
+                }
+
+                KeyEvent.ACTION_UP -> {
+                    homeRunnable?.let { handler.removeCallbacks(it) }
+                    homeRunnable = null
+                    if (!homeLongPressed) performGlobalAction(GLOBAL_ACTION_HOME)
+                    homeLongPressed = false
+                    return true
+                }
+
+            }
+        }
         if (event.keyCode == KeyEvent.KEYCODE_ASSIST) {
             when (event.action) {
                 KeyEvent.ACTION_DOWN -> {

@@ -17,6 +17,7 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -29,7 +30,9 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.core.view.WindowCompat
 import com.snakescreensearch.overlay.OverlayService
 import com.snakescreensearch.prefs.SssPreferences
+import com.snakescreensearch.ui.LocalAppStrings
 import com.snakescreensearch.ui.OnboardingScreen
+import com.snakescreensearch.ui.rememberAppStrings
 import com.snakescreensearch.ui.SettingsRoot
 import com.snakescreensearch.ui.theme.SssTheme
 import com.snakescreensearch.ui.theme.ThemeMode
@@ -52,6 +55,8 @@ class MainActivity : ComponentActivity() {
             val context = LocalContext.current
             val prefs = remember { SssPreferences(context) }
             var themeMode by remember { mutableStateOf(prefs.themeMode) }
+            var appLanguage by remember { mutableStateOf(prefs.appLanguage) }
+            val appStrings = rememberAppStrings(appLanguage)
             val darkTheme = when (themeMode) {
                 ThemeMode.SYSTEM -> isSystemInDarkTheme()
                 ThemeMode.LIGHT -> false
@@ -64,18 +69,25 @@ class MainActivity : ComponentActivity() {
                 controller.isAppearanceLightNavigationBars = !darkTheme
             }
             SssTheme(darkTheme = darkTheme) {
-                Surface(
-                    modifier = Modifier.fillMaxSize(),
-                    color = MaterialTheme.colorScheme.background,
-                ) {
-                    SssApp(
-                        prefs = prefs,
-                        themeMode = themeMode,
-                        onThemeModeChange = {
-                            themeMode = it
-                            prefs.themeMode = it
-                        },
-                    )
+                CompositionLocalProvider(LocalAppStrings provides appStrings) {
+                    Surface(
+                        modifier = Modifier.fillMaxSize(),
+                        color = MaterialTheme.colorScheme.background,
+                    ) {
+                        SssApp(
+                            prefs = prefs,
+                            themeMode = themeMode,
+                            appLanguage = appLanguage,
+                            onThemeModeChange = {
+                                themeMode = it
+                                prefs.themeMode = it
+                            },
+                            onAppLanguageChange = {
+                                appLanguage = it
+                                prefs.appLanguage = it
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -87,7 +99,9 @@ class MainActivity : ComponentActivity() {
 private fun SssApp(
     prefs: SssPreferences,
     themeMode: ThemeMode,
+    appLanguage: String,
     onThemeModeChange: (ThemeMode) -> Unit,
+    onAppLanguageChange: (String) -> Unit,
 ) {
     var onboardingDone by remember { mutableStateOf(prefs.onboardingDone) }
     val reducedMotion = rememberReducedMotion()
@@ -124,7 +138,9 @@ private fun SssApp(
             SettingsRoot(
                 prefs = prefs,
                 themeMode = themeMode,
+                appLanguage = appLanguage,
                 onThemeModeChange = onThemeModeChange,
+                onAppLanguageChange = onAppLanguageChange,
                 onReplayOnboarding = {
                     prefs.onboardingDone = false
                     onboardingDone = false

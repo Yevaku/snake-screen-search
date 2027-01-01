@@ -119,3 +119,16 @@ adb -s R58T31BZZ6B exec-out screencap -p > "docs/shots/verify_selection.png"
 ### Verificación (SM-A525M, usuario 11)
 - OCR y selección con asas; recuadro redimensionable y búsqueda inversa Yandex; panel grande con pestañas y miniaturas; selector vertical de proveedores de texto/imagen; modo traducción con listas origen/destino; pulsación larga y swipe de la barra de gestos.
 - Capturas nuevas: `verify_capsule_providers.png`, `verify_image_providers.png`, `verify_image_rect.png`, `verify_image_crop_search.png`, `verify_results_tabs.png`, `verify_translation_mode.png`, `verify_translation_inline.png`, `verify_native_selection.png`.
+
+## 14. Ajustes finos finales (fase 2)
+
+- **Gestos**: `finishLasso` clasifica forma cerrada por distancia inicio-fin, área y tamaño → siempre `ImageSelection`; línea abierta → `strokeTouchesRect` con tolerancia reducida (`max(16 px, 0.18·alto)`) selecciona palabras bajo el trazo.
+- **Captura sin barra de estado**: `OverlayService` recorta el bitmap superior y guarda `SnapshotState.topInset`; OCR desplaza sus cajas, `SnapshotOverlay` dibuja la imagen con padding superior, y `addPatch/colorsFor/cropImageSelection/updateImageRect` compensan el inset.
+- **Animación de apertura**: `SnapshotOverlay` inicia transparente; `introRise` (fastSpatialSpec) y `introExpand` (defaultSpatialSpec) mueven/ensanchan `IntroCapsule`; al terminar `captureRevealed=true` y `captureAlpha` hace crossfade de 180 ms al bitmap. El diálogo de sistema no se oculta hasta el final (no se ocultan barras).
+- **Menús conectados**: `SearchCapsule`/`TranslationCapsule` renderizan la lista en su misma `Surface`; `CapsuleOptionsList` usa `LazyColumn` (máx. 300 dp) para 249 idiomas; `expandUp` según `CapsulePosition`.
+- **Traducción local**: `LocalTranslator(context)` carga `assets/dict/en_es.tsv` y `es_en.tsv` (~3.2k y ~2.8k entradas), frases ordenadas por longitud con regex precompilada; `SnapshotState.translationSegments` fusiona líneas del mismo párrafo para traducir frases completas. Sin red.
+- **i18n**: `LANGUAGE_CATALOG` (249 idiomas), `assets/i18n/<locale>.json` (248 locales), `LocalAppStrings` + `Text` wrapper; selector de idioma en Apariencia y por defecto `system` (Locale del dispositivo).
+- **Compatibilidad barra gestos**: detección triple de modo gesto, `TYPE_ACCESSIBILITY_OVERLAY` con `fitInsetsTypes=0`, 240 dp × navH+20 dp, recreación en `onConfigurationChanged` y manejo de `KEYCODE_HOME` con pulsación larga.
+
+### Capturas nuevas
+`verify_connected_provider_menu.png`, `verify_connected_language_menu.png`, `verify_closed_loop_image.png`, `verify_open_line_text.png`, `verify_intro_animation.png`, `verify_app_language_en.png`, `verify_statusbar_cropped.png`.

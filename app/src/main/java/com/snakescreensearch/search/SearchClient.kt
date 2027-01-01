@@ -48,9 +48,11 @@ object SearchClient {
     suspend fun searchText(provider: SearchProvider, query: String): List<SearchResultItem> =
         withContext(Dispatchers.IO) {
             when (provider) {
+                SearchProvider.GOOGLE -> searchGoogle(query)
                 SearchProvider.WIKIPEDIA -> searchWikipedia(query)
                 SearchProvider.DUCKDUCKGO -> searchDuckDuckGo(query)
                 SearchProvider.BING -> searchBing(query)
+                SearchProvider.YANDEX -> searchYandexText(query)
                 SearchProvider.BRAVE -> searchBrave(query)
                 SearchProvider.MOJEEK -> searchMojeek(query)
             }
@@ -61,12 +63,17 @@ object SearchClient {
         query: String,
         crop: Bitmap? = null,
     ): List<ImageResultItem> = withContext(Dispatchers.IO) {
+        if (provider == ImageProvider.GOOGLE && crop != null) {
+            val reverse = runCatching { searchGoogleByImage(crop) }.getOrNull()
+            if (!reverse.isNullOrEmpty()) return@withContext reverse
+        }
         if (provider == ImageProvider.YANDEX && crop != null) {
             val reverse = runCatching { searchYandexByImage(crop) }.getOrNull()
             if (!reverse.isNullOrEmpty()) return@withContext reverse
         }
         if (query.isBlank()) return@withContext emptyList()
         when (provider) {
+            ImageProvider.GOOGLE -> searchGoogleImages(query)
             ImageProvider.DUCKDUCKGO -> searchDuckDuckGoImages(query)
             ImageProvider.BING -> searchBingImages(query)
             ImageProvider.YANDEX -> searchYandexImages(query)
@@ -108,6 +115,87 @@ object SearchClient {
             val snippet = stripHtml(item.optString("snippet"))
             val pageUrl = "$base/wiki/" + Uri.encode(title.replace(' ', '_'))
             out.add(SearchResultItem(title, snippet, pageUrl))
+        }
+        return out
+    }
+
+    private fun searchGoogle(query: String): List<SearchResultItem> {
+        val lang = Locale.getDefault().language
+        val html = runCatching {
+            fetchText(
+                "https://www.google.com/search?q=${Uri.encode(query)}&num=10&hl=$lang&gbv=1",
+                referer = "https://www.google.com/",
+            )
+        }.getOrNull()
+        if (html != null) {
+            val out = ArrayList<SearchResultItem>()
+            val seen = HashSet<String>()
+            val linkRegex = Regex(
+                "<a[^>]+href=\"(/url\\?q=|https?://)([^\"&]+)[^\"]*\"[^>]*>(.*?)</a>",
+                setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
+            )
+            for (match in linkRegex.findAll(html)) {
+                val rawUrl = match.groupValues[2].let { decodeHtmlEntities(it) }
+                val url = if (match.groupValues[1] == "/url?q=") {
+                    runCatching { Uri.decode(rawUrl) }.getOrDefault(rawUrl)
+                } else "https://$rawUrl"
+                if (url.contains("google.com") || !url.startsWith("http")) continue
+                val title = stripHtml(match.groupValues[3])
+                if (title.length < 6 || !seen.add(url)) continue
+                out.add(SearchResultItem(title.take(120), "", url))
+                if (out.size >= 8) break
+            }
+            if (out.isNotEmpty()) return out
+        }
+        return searchGoogleNewsRss(query)
+    }
+
+    private fun searchGoogleNewsRss(query: String): List<SearchResultItem> {
+        val lang = Locale.getDefault().language
+        val hl = if (lang == "es") "es" else "en"
+        val gl = if (lang == "es") "ES" else "US"
+        val ceid = "$gl:$hl"
+        val xml = runCatching {
+            fetchText(
+                "https://news.google.com/rss/search?q=${Uri.encode(query)}&hl=$hl-$gl&gl=$gl&ceid=$ceid",
+                referer = "https://news.google.com/",
+            )
+        }.getOrNull() ?: return emptyList()
+        val itemRegex = Regex("<item>(.*?)</item>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+        val out = ArrayList<SearchResultItem>()
+        for (match in itemRegex.findAll(xml)) {
+            val body = match.groupValues[1]
+            val title = Regex("<title>(.*?)</title>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+                .find(body)?.groupValues?.getOrNull(1)?.let { stripHtml(it) }.orEmpty()
+            val link = Regex("<link>(.*?)</link>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+                .find(body)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+            val desc = Regex("<description>(.*?)</description>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+                .find(body)?.groupValues?.getOrNull(1)?.let { stripHtml(it) }.orEmpty()
+            if (title.isNotEmpty() && link.startsWith("http")) {
+                out.add(SearchResultItem(title, desc.take(240), link))
+                if (out.size >= 8) break
+            }
+        }
+        return out
+    }
+
+    private fun searchYandexText(query: String): List<SearchResultItem> {
+        val html = runCatching {
+            fetchText("https://yandex.com/search/?text=${Uri.encode(query)}", referer = "https://yandex.com/")
+        }.getOrNull() ?: return emptyList()
+        val out = ArrayList<SearchResultItem>()
+        val seen = HashSet<String>()
+        val linkRegex = Regex(
+            "<a[^>]+href=\"(https?://[^\"]+)\"[^>]*>(.*?)</a>",
+            setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
+        )
+        for (match in linkRegex.findAll(html)) {
+            val url = decodeHtmlEntities(match.groupValues[1]).trim()
+            if (url.contains("yandex.") || !url.startsWith("http") || !seen.add(url)) continue
+            val title = stripHtml(match.groupValues[2])
+            if (title.length < 8) continue
+            out.add(SearchResultItem(title.take(120), "", url))
+            if (out.size >= 8) break
         }
         return out
     }
@@ -333,6 +421,80 @@ object SearchClient {
             if (out.size >= 24) break
         }
         return out
+    }
+
+    private fun searchGoogleImages(query: String): List<ImageResultItem> {
+        val html = runCatching {
+            fetchText(
+                "https://www.google.com/search?tbm=isch&q=${Uri.encode(query)}&hl=${Locale.getDefault().language}",
+                referer = "https://www.google.com/",
+            )
+        }.getOrNull() ?: return emptyList()
+        val out = ArrayList<ImageResultItem>()
+        val seen = HashSet<String>()
+        val urlRegex = Regex(
+            """https?://[^"\\\s<>]+?\.(?:jpg|jpeg|png|webp)(?:\?[^"\\\s<>]*)?""",
+            RegexOption.IGNORE_CASE,
+        )
+        for (match in urlRegex.findAll(html)) {
+            val url = decodeHtmlEntities(match.value)
+            if (url.contains("google") || url.contains("gstatic")) continue
+            if (!seen.add(url)) continue
+            out.add(ImageResultItem(query, url, url, url, hostOf(url)))
+            if (out.size >= 24) break
+        }
+        return out
+    }
+
+    private fun searchGoogleByImage(bitmap: Bitmap): List<ImageResultItem> {
+        val scaled = scaleForUpload(bitmap, 1200)
+        val bytes = ByteArrayOutputStream().use { out ->
+            scaled.compress(Bitmap.CompressFormat.JPEG, 88, out)
+            out.toByteArray()
+        }
+        if (scaled !== bitmap) scaled.recycle()
+        if (bytes.isEmpty()) return emptyList()
+        val boundary = "----SssGoogle" + System.nanoTime()
+        val uploadUrl = "https://www.google.com/searchbyimage/upload"
+        val conn = (URL(uploadUrl).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            instanceFollowRedirects = false
+            connectTimeout = 9000
+            readTimeout = 15000
+            setRequestProperty("User-Agent", USER_AGENT)
+            setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+        }
+        try {
+            conn.outputStream.use { out ->
+                val head = "--$boundary\r\n" +
+                    "Content-Disposition: form-data; name=\"encoded_image\"; filename=\"blob\"\r\n" +
+                    "Content-Type: image/jpeg\r\n\r\n"
+                out.write(head.toByteArray(Charsets.UTF_8))
+                out.write(bytes)
+                out.write("\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8))
+            }
+            val location = conn.getHeaderField("Location")
+            if (location.isNullOrBlank()) return emptyList()
+            val lensUrl = if (location.startsWith("http")) location else "https://www.google.com$location"
+            val html = runCatching { fetchText(lensUrl, referer = "https://www.google.com/") }.getOrNull()
+                ?: return emptyList()
+            val out = ArrayList<ImageResultItem>()
+            val seen = HashSet<String>()
+            val urlRegex = Regex(
+                """https?://[^"\\\s<>]+?\.(?:jpg|jpeg|png|webp)(?:\?[^"\\\s<>]*)?""",
+                RegexOption.IGNORE_CASE,
+            )
+            for (match in urlRegex.findAll(html)) {
+                val url = decodeHtmlEntities(match.value)
+                if (url.contains("google") || url.contains("gstatic") || !seen.add(url)) continue
+                out.add(ImageResultItem("Resultado visual", url, url, lensUrl, hostOf(url)))
+                if (out.size >= 24) break
+            }
+            return out
+        } finally {
+            conn.disconnect()
+        }
     }
 
     private fun searchOpenverseImages(query: String): List<ImageResultItem> {
