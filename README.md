@@ -21,32 +21,22 @@ FOSS screen search, translation and text selection alternative to Circle to Sear
 
 ## Features
 
-- **Floating capsule**: bubble in 4 configurable positions (bottom by default), with **entry animation** (circle rising from bottom and expanding into the capsule) and **connected** dropdown menus drawn above the results that stay anchored when closed. The button can be hidden, leaving only the assistant shortcut or gesture bar; when hidden, the capsule slides in from below the screen.
-- **Activation** via long press, **home button / assistant gesture**, **long press on the gesture bar** (compatible with One UI/Samsung and AOSP) or Assist button. Full-screen capture without system bars (no bitmap cropping), locks original orientation, revealed after entry animation.
-- **100% local OCR with Tesseract**: `tessdata_best` models for Spanish and English, `tessdata_fast` for the rest; preprocessing (grayscale, dark theme inversion, scaling) and confidence filters. Only OCR boxes are used (not accessibility) to avoid false detections.
-- **Tap selection**: a word is highlighted and shows Android-style selection handles that can be dragged to expand; toolbar with **Copy · Search · Translate**.
-- **Free lasso**:
-  - **closed** shape (circle/rectangle even if imperfect) → **always** captures the area as a **resizable rectangle** with 4 handles for **Copy text · Search image · Share**, even if it contains text;
-  - **open line** over text → selects the words directly under/touched by the stroke.
-- **100% local on-screen translation**: pressing Translate changes the capsule to `source → target` with connected lists; translates blocks per paragraph, adjusts size/position to cover the original text, restores on exit. No network: expanded offline ES↔EN dictionary (thousands of words and phrases) in `assets/dict`.
-- **Search**:
-  - Text: **Google** (with automatic fallback to Google News RSS / Google Books / Bing if direct HTML returns an anti-bot wall), DuckDuckGo, Wikipedia, Bing, Yandex, Brave and Mojeek.
-  - Images: **Google** (including Lens upload), DuckDuckGo, Bing, Yandex (reverse search by crop), Openverse and Wikimedia Commons; Google Images falls back to Bing/Yandex if direct HTML returns no results.
-  - Vertical selector connected to the capsule; automatically switches to image providers when searching an image.
-  - Large results with **All / Images** tabs; tapping opens in browser.
-  - Crops can be searched **without typing text** (direct upload or Yandex reverse search) and shared as PNG via the system picker.
-  - **Local history with thumbnails**: image searches save a JPEG thumbnail of the crop in `filesDir/history`, with hash deduplication and cleanup on delete/trim; old text-format entries remain readable.
-- **Category settings** on cards: Activation and capsule, Search, Languages, Appearance (includes **app language**), History and About.
-- **App language**: catalog of 249 languages (follows system language by default) with UI translations in `assets/i18n`.
-- **Expanded OCR/translation language lists** across the full catalog; system language detection.
-- **Privacy**: no telemetry. OCR and translation are 100% local; network is only used when pressing **Search** or **Search image** with an explicit provider.
+- **Floating capsule**: bubble in 4 positions, entry animation, connected dropdown menus. Button can be hidden.
+- **Activation**: long press, home/assistant gesture, gesture bar long press, or Assist button. Full-screen capture, no system bars.
+- **Local OCR (Tesseract)**: 100% offline. `tessdata_best` for ES/EN, `tessdata_fast` for others.
+- **Tap selection**: word highlight with Android-style handles. Toolbar: Copy · Search · Translate.
+- **Free lasso**: closed shape → resizable crop (Copy text · Search image · Share). Open line → select words under stroke.
+- **Local translation**: `source → target` capsule, paragraph blocks, offline ES↔EN dictionary in `assets/dict`. No network.
+- **Search**: Text (Google, DuckDuckGo, Wikipedia, Bing, Yandex, Brave, Mojeek) and Images (Google/Lens, DuckDuckGo, Bing, Yandex reverse, Openverse, Wikimedia). Provider selector auto-switches for images. Results in All/Images tabs. Crops searchable without text. PNG sharing via system picker.
+- **Local history with thumbnails**: JPEG thumbnails in `filesDir/history`, hash dedup, cleanup on delete.
+- **Settings**: category cards (Activation, Search, Languages, Appearance, History, About). App language: 249-language catalog.
+- **Privacy**: no telemetry. Network only on explicit Search/Search image.
 
 ## Requirements
 
-- Android 8.0 (API 26) or higher. **Android 11+ (API 30)** for screen capture via Accessibility.
-- Overlay permission (*Appear on top of other apps*).
-- SSS Accessibility Service (on-demand screen capture).
-- JDK 17 and Android SDK to build.
+- Android 8.0 (API 26)+. Android 11+ (API 30) for screen capture via Accessibility.
+- Overlay permission and SSS Accessibility Service.
+- JDK 17 + Android SDK to build.
 
 ## Build and install
 
@@ -57,30 +47,28 @@ export PATH="$JAVA_HOME/bin:$HOME/Android/Sdk/platform-tools:$PATH"
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-Tesseract4Android download requires JitPack access the first time (`settings.gradle.kts`). Subsequent builds can use `--offline`.
+Tesseract4Android needs JitPack on first build. Use `--offline` after.
 
 ## Usage
 
-1. Open SSS and follow the onboarding (overlay and accessibility permissions). Optionally set SSS as the digital assistant (home button / assistant gesture).
-2. Activate SSS. You can hide the **floating button** if you prefer using only the home/gesture shortcut.
-3. Long-press the bubble, use the home button/assistant gesture, or the Assist button to freeze the screen.
-4. **Tap a word** to select it or **draw a lasso**:
-   - lasso over text → multi-word selection;
-   - lasso over an image/area → crop to search or share.
-5. Use the selection capsule (copy/search/translate/share) or the base capsule (provider · search bar · translate all).
-6. **X** closes capture mode; the gear opens settings.
+1. Open SSS, follow onboarding (overlay + accessibility). Optionally set as digital assistant.
+2. Activate SSS. Hide floating button if you prefer gesture-only.
+3. Long-press bubble or use assistant gesture to freeze screen.
+4. Tap a word or draw a lasso (text → multi-select, image → crop).
+5. Use selection capsule or base capsule (provider · search · translate all).
+6. **X** closes capture; gear opens settings.
 
-> Note: some system apps (e.g. Android Settings) hide third-party overlays; use it over the launcher, browser, readers, etc.
+> Note: some system apps hide third-party overlays; use over launcher, browser, readers, etc.
 
 ## Architecture
 
-- **Kotlin + Jetpack Compose + Material 3 Expressive** with dynamic colors (Material You), `MaterialShapes`, `ButtonGroup`/`ToggleButton`, `LoadingIndicator`, expressive motion and reduced animation support. Settings on vertical cards by category and illustrated onboarding.
-- **OverlayService**: `TYPE_APPLICATION_OVERLAY` window for the capsule and capture mode; OCR on a dedicated thread. Respects the hidden floating button and hides while SSS's own UI is in foreground.
-- **SssAccessibilityService**: screen capture (`takeScreenshot`, API 30+), node reading as fallback, and gesture bar touch zone (long press opens SSS; swipe up forwards Home/Recents).
-- **System assistant (`assist/`)**: `SssVoiceInteractionService`, session and `SssAssistActivity` (ACTION_ASSIST) to activate SSS with long-press Home or assistant gesture. If the manufacturer doesn't allow requesting the role from the app, opens the system digital assistant selector.
-- **OcrEngine**: Tesseract4Android (Apache 2.0) with `tessdata_fast` in `assets/tessdata` (`spa`, `eng`, `fra`, `deu`, `por`, `ita`, `rus`), PSM sparse text and confidence filter.
-- **LocalTranslator**: offline ES↔EN translation with dictionaries in `assets/dict` (thousands of words/phrases), language detection and text fitting; no network requests.
-- **SssPreferences**: SharedPreferences for configuration and local JSON history (max 30 entries, never leaves the device), with JPEG thumbnails of crops and compatibility with the previous format.
+- **Kotlin + Jetpack Compose + Material 3 Expressive** (dynamic colors, MaterialShapes, expressive motion).
+- **OverlayService**: `TYPE_APPLICATION_OVERLAY` for capsule and capture mode. OCR on dedicated thread.
+- **SssAccessibilityService**: screen capture (`takeScreenshot`, API 30+), node reading fallback, gesture bar touch zone.
+- **System assistant (`assist/`)**: voice interaction service + `SssAssistActivity` (ACTION_ASSIST).
+- **OcrEngine**: Tesseract4Android (Apache 2.0), `tessdata_fast` in `assets/tessdata` (spa, eng, fra, deu, por, ita, rus).
+- **LocalTranslator**: offline ES↔EN, dictionaries in `assets/dict`, no network.
+- **SssPreferences**: SharedPreferences, JSON history (max 30, never leaves device), JPEG thumbnails.
 
 ## Projects used
 
@@ -94,18 +82,14 @@ Tesseract4Android download requires JitPack access the first time (`settings.gra
 
 ## Known limitations
 
-- Translation is local and offline; the ES↔EN dictionary covers common vocabulary and phrases, but it's not a neural model and quality on long texts is limited. Lists include all catalog languages for future local expansions.
-- Included OCR covers seven languages; more `*.traineddata` can be added in `assets/tessdata` and registered in `OcrLanguage`.
-- Image search uses the OCR text of the area as query when available; if no text, uses reverse search by crop (Google Lens if available or Yandex as fallback), without SDK or proprietary services.
-- On Android < 14 capture uses full-screen `takeScreenshot` (API 30+); on Android 14+ captures the foreground window at full size to exclude system bars without cropping the image.
-- On Android < 11 screen capture via Accessibility is not available.
-- Apps that hide third-party overlays don't show the capsule.
-
-## Roadmap
-
-See [PROJECT_ROADMAP.md](PROJECT_ROADMAP.md) and [TECHNICAL_SPEC.md](TECHNICAL_SPEC.md).
+- Translation is local ES↔EN only; not a neural model.
+- OCR covers 7 languages; more can be added in `assets/tessdata`.
+- Image search uses OCR text as query; if none, reverse search by crop.
+- Android < 14 uses full-screen `takeScreenshot`; Android 14+ captures foreground window.
+- Android < 11: no accessibility screen capture.
+- Apps hiding third-party overlays won't show the capsule.
 
 ## License
 
-This project is licensed under the MIT License - see [LICENSE](LICENSE).
-Tesseract4Android and `tessdata_fast` models are distributed under Apache 2.0.
+MIT. See [LICENSE](LICENSE).
+Tesseract4Android and `tessdata_fast` models under Apache 2.0.
