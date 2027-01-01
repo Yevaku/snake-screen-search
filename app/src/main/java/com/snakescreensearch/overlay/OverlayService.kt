@@ -408,7 +408,10 @@ class OverlayService : Service() {
     }
 
     private fun removeSnapshotWindow() {
-        snapshotView?.let { runCatching { windowManager.removeView(it) } }
+        snapshotView?.let { view ->
+            view.visibility = View.GONE
+            runCatching { windowManager.removeViewImmediate(view) }
+        }
         snapshotView = null
     }
 

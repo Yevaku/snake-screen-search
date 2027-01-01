@@ -160,15 +160,18 @@ class OcrEngine(context: Context) {
 
     /** Escala, pasa a gris e invierte si la captura es de tema oscuro. */
     private fun prepareBitmap(source: Bitmap): Prepared {
-        val scale = when {
+        val baseScale = when {
             source.width < 1300 -> 1.35f
             source.width < 1700 -> 1.2f
             else -> 1f
         }
+        // Mantiene la escala actual en pantallas de hasta 1080p y limita el ancho
+        // de trabajo en resoluciones mayores para acotar tiempo y memoria de OCR.
+        val scale = minOf(baseScale, MAX_OCR_WIDTH / source.width.toFloat())
         val w = (source.width * scale).roundToInt().coerceAtLeast(1)
         val h = (source.height * scale).roundToInt().coerceAtLeast(1)
         val scaled = if (scale == 1f) {
-            source.copy(Bitmap.Config.ARGB_8888, false)
+            source.copy(Bitmap.Config.ARGB_8888, true)
         } else {
             Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { dst ->
                 val canvas = Canvas(dst)
@@ -180,28 +183,44 @@ class OcrEngine(context: Context) {
                 )
             }
         }
-        val pixels = IntArray(w * h)
-        scaled.getPixels(pixels, 0, w, 0, 0, w, h)
+        val stripRows = minOf(64, h)
+        val buffer = IntArray(w * stripRows)
+        // Primera pasada por franjas: luminancia media para decidir inversión.
         var sum = 0L
-        val step = 7
         var count = 0
-        var i = 0
-        while (i < pixels.size) {
-            val c = pixels[i]
-            val lum = ((c shr 16 and 0xFF) * 77 + (c shr 8 and 0xFF) * 150 + (c and 0xFF) * 29) shr 8
-            sum += lum
-            count++
-            i += step
+        var y = 0
+        while (y < h) {
+            val rows = minOf(stripRows, h - y)
+            scaled.getPixels(buffer, 0, w, 0, y, w, rows)
+            for (row in 0 until rows) {
+                val base = row * w
+                var x = 0
+                while (x < w) {
+                    val c = buffer[base + x]
+                    sum += ((c shr 16 and 0xFF) * 77 + (c shr 8 and 0xFF) * 150 + (c and 0xFF) * 29) shr 8
+                    count++
+                    x += 7
+                }
+            }
+            y += rows
         }
         val avg = if (count > 0) sum / count else 128L
         val invert = avg < 118L
-        for (idx in pixels.indices) {
-            val c = pixels[idx]
-            val lum = ((c shr 16 and 0xFF) * 77 + (c shr 8 and 0xFF) * 150 + (c and 0xFF) * 29) shr 8
-            val g = if (invert) 255 - lum else lum
-            pixels[idx] = (0xFF shl 24) or (g shl 16) or (g shl 8) or g
+        // Segunda pasada por franjas: gris + inversión in situ (sin IntArray full-screen).
+        y = 0
+        while (y < h) {
+            val rows = minOf(stripRows, h - y)
+            scaled.getPixels(buffer, 0, w, 0, y, w, rows)
+            val total = rows * w
+            for (idx in 0 until total) {
+                val c = buffer[idx]
+                val lum = ((c shr 16 and 0xFF) * 77 + (c shr 8 and 0xFF) * 150 + (c and 0xFF) * 29) shr 8
+                val g = if (invert) 255 - lum else lum
+                buffer[idx] = (0xFF shl 24) or (g shl 16) or (g shl 8) or g
+            }
+            scaled.setPixels(buffer, 0, w, 0, y, w, rows)
+            y += rows
         }
-        scaled.setPixels(pixels, 0, w, 0, 0, w, h)
         return Prepared(scaled, scale)
     }
 
@@ -216,5 +235,6 @@ class OcrEngine(context: Context) {
 
     private companion object {
         const val MIN_CONFIDENCE = 55f
+        const val MAX_OCR_WIDTH = 1600f
     }
 }

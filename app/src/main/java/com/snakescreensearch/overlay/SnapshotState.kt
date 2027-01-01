@@ -109,6 +109,7 @@ class SnapshotState {
     private var rangeEnd = -1
 
     fun prepare(nodes: List<ScreenNode>, topInset: Int = 0) {
+        recycleBitmap()
         generation++
         active = true
         this.topInset = topInset
@@ -780,10 +781,17 @@ class SnapshotState {
         return dx * dx + dy * dy
     }
 
+    private fun recycleBitmap() {
+        bitmap?.let { bmp ->
+            if (!bmp.isRecycled) runCatching { bmp.recycle() }
+        }
+        bitmap = null
+    }
+
     fun reset() {
+        recycleBitmap()
         generation++
         active = false
-        bitmap = null
         topInset = 0
         nodes = emptyList()
         orderedCache = emptyList()

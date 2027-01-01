@@ -499,8 +499,9 @@ fun SnapshotOverlay(
 
             val bmp = snapshot.bitmap
             if (bmp != null) {
+                val imageBitmap = remember(bmp) { bmp.asImageBitmap() }
                 Image(
-                    bitmap = bmp.asImageBitmap(),
+                    bitmap = imageBitmap,
                     contentDescription = "Captura de pantalla",
                     contentScale = ContentScale.FillBounds,
                     modifier = Modifier
