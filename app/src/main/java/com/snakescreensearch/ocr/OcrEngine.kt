@@ -112,8 +112,8 @@ class OcrEngine(context: Context) {
                 engine.setVariable("user_defined_dpi", dpi.toString())
                 engine.setVariable("preserve_interword_spaces", "1")
                 engine.setImage(prepared.bitmap)
-                // Dispara el reconocimiento (sin esto el iterador aún no tiene resultados).
-                engine.getHOCRText(0)
+                // Dispara el reconocimiento sin generar el HTML hOCR (que se descartaba).
+                engine.getUTF8Text()
                 val iterator = engine.resultIterator ?: return emptyList()
                 val out = ArrayList<ScreenNode>()
                 val maxW = bitmap.width
