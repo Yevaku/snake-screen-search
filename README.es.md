@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Yevaku/snake-screen-search/releases/latest/download/snake-screen-search-v0.1.0.apk">
+  <a href="https://github.com/Yevaku/snake-screen-search/releases/latest/download/snake-screen-search-v0.1.1.apk">
     <img alt="Download APK" src="https://img.shields.io/badge/Download-APK-8FB5F6?style=for-the-badge&logo=android">
   </a>
   &nbsp;
