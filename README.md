@@ -11,6 +11,14 @@
   <img alt="Kotlin and Jetpack Compose" src="https://img.shields.io/badge/Kotlin-Jetpack%20Compose-8FB5F6">
 </p>
 
+<p align="center">
+  <a href="https://github.com/Yevaku/snake-screen-search/releases/latest/download/app-debug.apk">
+    <img alt="Download APK" src="https://img.shields.io/badge/Download-APK-8FB5F6?style=for-the-badge&logo=android">
+  </a>
+  &nbsp;
+  <a href="https://github.com/Yevaku/snake-screen-search/releases">Releases</a>
+</p>
+
 FOSS screen search, translation and text selection alternative to Circle to Search. Private, no telemetry, offline-first.
 
 ## Screenshots & GIFs
