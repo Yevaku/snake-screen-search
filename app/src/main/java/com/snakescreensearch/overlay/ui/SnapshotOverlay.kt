@@ -183,6 +183,8 @@ private data class SearchResultsUi(
     val textResults: List<SearchResultItem> = emptyList(),
     val imageResults: List<ImageResultItem> = emptyList(),
     val error: String? = null,
+    val imagesLoading: Boolean = false,
+    val imagesLoaded: Boolean = false,
 )
 
 private data class RenderedPatch(
@@ -274,44 +276,111 @@ fun SnapshotOverlay(
     LaunchedEffect(activeRequest, searchNonce) {
         val req = activeRequest ?: return@LaunchedEffect
         val queryText = req.query
-        val textProvider = if (req is SearchRequest.Text) req.provider else snapshot.provider
-        val imageProvider = if (req is SearchRequest.Image) req.provider else snapshot.imageProvider
-        val crop = (req as? SearchRequest.Image)?.crop
-        val ui = coroutineScope {
-            val textDeferred = async {
-                if (queryText.isBlank()) emptyList() else try {
-                    SearchClient.searchText(textProvider, queryText)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    emptyList()
+
+        if (req is SearchRequest.Image) {
+            // La búsqueda de imagen explícita (recorte) carga imagen y texto a la vez.
+            val textProvider = snapshot.provider
+            val imageProvider = req.provider
+            val crop = req.crop
+            val ui = coroutineScope {
+                val textDeferred = async {
+                    if (queryText.isBlank()) emptyList() else try {
+                        SearchClient.searchText(textProvider, queryText)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        emptyList()
+                    }
                 }
-            }
-            val imageDeferred = async {
-                try {
-                    SearchClient.searchImages(imageProvider, queryText, crop)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    emptyList()
+                val imageDeferred = async {
+                    try {
+                        SearchClient.searchImages(imageProvider, queryText, crop)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        emptyList()
+                    }
                 }
+                val textResults = textDeferred.await()
+                val imageResults = imageDeferred.await()
+                val error = if (textResults.isEmpty() && imageResults.isEmpty()) {
+                    "No se pudieron cargar los resultados."
+                } else {
+                    null
+                }
+                SearchResultsUi(
+                    request = req,
+                    loading = false,
+                    textResults = textResults,
+                    imageResults = imageResults,
+                    error = error,
+                    imagesLoaded = true,
+                )
             }
-            val textResults = textDeferred.await()
-            val imageResults = imageDeferred.await()
-            val error = if (textResults.isEmpty() && imageResults.isEmpty()) {
-                "No se pudieron cargar los resultados."
-            } else {
-                null
+            if (activeRequest == req) results = ui
+        } else {
+            // Búsqueda de texto: los resultados de imagen se piden solo al abrir «Imágenes».
+            val textRequest = req as SearchRequest.Text
+            val textProvider = textRequest.provider
+            val textResults = try {
+                SearchClient.searchText(textProvider, queryText)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                emptyList()
             }
-            SearchResultsUi(
-                request = req,
-                loading = false,
-                textResults = textResults,
-                imageResults = imageResults,
-                error = error,
-            )
+            if (activeRequest == req) {
+                val current = results
+                val base = if (current?.request == req) {
+                    current
+                } else {
+                    SearchResultsUi(request = req, loading = true)
+                }
+                results = base.copy(
+                    loading = false,
+                    textResults = textResults,
+                    error = if (textResults.isEmpty() && base.imagesLoaded && base.imageResults.isEmpty()) {
+                        "No se pudieron cargar los resultados."
+                    } else {
+                        null
+                    },
+                )
+            }
         }
-        if (activeRequest == req) results = ui
+    }
+
+    val currentTab = selectedTab
+    val resultsVisibleNow = resultsVisible
+    LaunchedEffect(currentTab, resultsVisibleNow, activeRequest, searchNonce) {
+        if (!resultsVisibleNow || currentTab != ResultTab.IMAGES) return@LaunchedEffect
+        val req = activeRequest ?: return@LaunchedEffect
+        if (req is SearchRequest.Image) return@LaunchedEffect
+        val current = results ?: return@LaunchedEffect
+        if (current.request != req || current.imagesLoaded || current.imagesLoading) return@LaunchedEffect
+        results = current.copy(imagesLoading = true)
+        val imageProvider = snapshot.imageProvider
+        val imageResults = try {
+            SearchClient.searchImages(imageProvider, req.query, null)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emptyList()
+        }
+        if (activeRequest == req) {
+            val latest = results
+            if (latest?.request == req) {
+                results = latest.copy(
+                    imageResults = imageResults,
+                    imagesLoading = false,
+                    imagesLoaded = true,
+                    error = if (latest.textResults.isEmpty() && imageResults.isEmpty() && !latest.loading) {
+                        "No se pudieron cargar los resultados."
+                    } else {
+                        latest.error
+                    },
+                )
+            }
+        }
     }
 
     val visibilityState = remember { MutableTransitionState(false) }
@@ -1863,6 +1932,19 @@ private fun SearchResultsPanel(
                         Text("Buscando…", style = MaterialTheme.typography.bodyMedium)
                     }
 
+                    state.imagesLoading && selectedTab == ResultTab.IMAGES -> Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(vertical = 12.dp),
+                    ) {
+                        if (reducedMotion) {
+                            Icon(Icons.Rounded.HourglassTop, null, tint = MaterialTheme.colorScheme.primary)
+                        } else {
+                            LoadingIndicator(modifier = Modifier.size(28.dp), color = MaterialTheme.colorScheme.primary)
+                        }
+                        Text("Buscando…", style = MaterialTheme.typography.bodyMedium)
+                    }
+
                     state.error != null -> {
                         Text(
                             text = state.error,
@@ -1877,7 +1959,7 @@ private fun SearchResultsPanel(
                     else -> {
                         val showImages = selectedTab == ResultTab.ALL || selectedTab == ResultTab.IMAGES
                         val showWeb = selectedTab == ResultTab.ALL
-                        if (showImages && state.imageResults.isNotEmpty()) {
+                        if (showImages && state.imagesLoaded && state.imageResults.isNotEmpty()) {
                             if (selectedTab == ResultTab.ALL) SectionTitle("Imágenes")
                             ImageResultsGrid(
                                 items = if (selectedTab == ResultTab.ALL) state.imageResults.take(6) else state.imageResults,
@@ -1889,8 +1971,9 @@ private fun SearchResultsPanel(
                                 TextResultCard(item = item, onClick = { onOpenUrl(item.url) })
                             }
                         }
-                        if ((selectedTab == ResultTab.IMAGES && state.imageResults.isEmpty()) ||
-                            (selectedTab == ResultTab.ALL && state.imageResults.isEmpty() && state.textResults.isEmpty())
+                        if ((selectedTab == ResultTab.IMAGES && state.imagesLoaded && state.imageResults.isEmpty()) ||
+                            (selectedTab == ResultTab.ALL && state.textResults.isEmpty() &&
+                                (!state.imagesLoaded || state.imageResults.isEmpty()))
                         ) {
                             Text(
                                 text = "Sin resultados",

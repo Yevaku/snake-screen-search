@@ -3,6 +3,7 @@ package com.snakescreensearch.search
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.util.LruCache
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.Dispatchers
@@ -93,9 +94,15 @@ object SearchClient {
         }
     }
 
+    // Caché breve en memoria para no volver a descargar/decodificar miniaturas visibles.
+    private val thumbnailCache = object : LruCache<String, ImageBitmap>(16) {
+        override fun sizeOf(key: String, value: ImageBitmap): Int = 1
+    }
+
     suspend fun loadThumbnail(url: String): ImageBitmap? = withContext(Dispatchers.IO) {
+        if (url.isBlank()) return@withContext null
+        thumbnailCache.get(url)?.let { return@withContext it }
         runCatching {
-            if (url.isBlank()) return@runCatching null
             val bytes = fetchBytes(url, maxBytes = 2_500_000) ?: return@runCatching null
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
@@ -106,7 +113,7 @@ object SearchClient {
             }
             val opts = BitmapFactory.Options().apply { inSampleSize = sample }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap()
-        }.getOrNull()
+        }.getOrNull()?.also { thumbnailCache.put(url, it) }
     }
 
     // ------------------------------------------------------------ texto
