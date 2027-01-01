@@ -27,6 +27,11 @@ FOSS screen search, translation and text selection alternative to Circle to Sear
 
 <!-- Add captures/GIFs here: launch, word selection & search, image selection & search, provider switching, results browsing -->
 
+![Launch and activation](.github/assets/gifs/launch.gif)
+![Word selection and search](.github/assets/gifs/word_search.gif)
+![Image selection and search](.github/assets/gifs/image_search.gif)
+![Provider switching and results](.github/assets/gifs/providers.gif)
+
 ## Features
 
 - **Floating capsule**: bubble in 4 positions, entry animation, connected dropdown menus. Button can be hidden.

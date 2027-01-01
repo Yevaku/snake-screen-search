@@ -27,6 +27,11 @@ FOSS screen search, translation and text selection alternative to Circle to Sear
 
 <!-- Añadir capturas/GIFs aquí: inicio, selección y búsqueda de palabra, selección y búsqueda de imagen, cambio de proveedores, exploración de resultados -->
 
+![Inicio y activación](.github/assets/gifs/launch.gif)
+![Selección y búsqueda de palabra](.github/assets/gifs/word_search.gif)
+![Selección y búsqueda de imagen](.github/assets/gifs/image_search.gif)
+![Cambio de proveedores y resultados](.github/assets/gifs/providers.gif)
+
 ## Características
 
 - **Cápsula flotante**: burbuja en 4 posiciones, animación de entrada, menús desplegables conectados. Botón ocultable.
