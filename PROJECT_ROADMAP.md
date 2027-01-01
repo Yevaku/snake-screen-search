@@ -35,13 +35,14 @@
 
 ### Ajustes finos de interacción, idiomas y localización (fase 2)
 - [x] Lazo cerrado = siempre recorte de imagen; línea abierta = selección de palabras bajo el trazo
-- [x] Captura sin barra de estado (recorte + compensación de coordenadas)
+- [x] Captura de pantalla completa sin barras del sistema (ventana en primer plano en Android 14+; sin recortar el bitmap)
 - [x] Menús desplegables de la cápsula conectados a la propia cápsula (proveedores e idiomas)
 - [x] Animación de apertura: círculo asciende desde abajo, se expande a cápsula y luego se revela la captura
 - [x] Traducción 100 % local (diccionario ES↔EN ampliado y frases; sin red) y agrupación por párrafos
-- [x] Proveedores Google para texto e imagen; Yandex texto; catálogo de 249 idiomas en traducción
+- [x] Proveedores Google para texto e imagen con respaldos anti-bot (Google News RSS/Books/Bing; Bing/Yandex Images; Yandex inverso); Yandex texto; catálogo de 249 idiomas en traducción
 - [x] Idioma de la app con catálogo de 249 idiomas y traducciones de interfaz por idioma
 - [x] Compatibilidad de barra de gestos ampliada (Samsung/One UI/A55: detección de modo, insets, tecla Home)
+- [x] Correcciones de la ronda de pruebas en A52/A55: menús por encima de resultados y anclados al cerrar, Google texto/imagen operativos, búsqueda de imagen sin texto, historial con miniaturas de recortes, captura sin barra de estado y animación de apertura según visibilidad del botón
 
 ### Precisión de OCR, selección, traducción y búsqueda (fase 2)
 - [x] OCR con `tessdata_best` (es/en), preprocesado de tema oscuro, escala y filtros de confianza
@@ -49,7 +50,7 @@
 - [x] Recuadro de imagen redimensionable con 4 asas y búsqueda por recorte (Yandex)
 - [x] Traducción in situ asíncrona con ajuste de tamaño/posición y modo idiomas origen → destino en la cápsula
 - [x] Selector vertical de proveedores en cápsula; 5 proveedores de texto y 5 de imagen; cambio automático a imagen
-- [x] Panel grande de resultados con pestañas Todo / Imágenes / Web
+- [x] Panel grande de resultados con pestañas Todo / Imágenes
 - [x] Activación manteniendo pulsada la barra de gestos; cápsula por defecto abajo; orientación bloqueada en captura
 - [x] Animaciones expresivas de apertura/cierre y limpieza de textos innecesarios
 

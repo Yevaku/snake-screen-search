@@ -2,6 +2,8 @@ package com.snakescreensearch.accessibility
 
 import android.accessibilityservice.AccessibilityService
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
@@ -225,10 +227,49 @@ class SssAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Captura la pantalla actual (API 30+). Devuelve null si no está disponible.
-     * La captura se hace bajo demanda, solo cuando el usuario activa SSS.
+     * Captura la ventana de la app en primer plano (API 34+) para obtener la pantalla
+     * completa sin la barra de estado ni la barra de navegación, sin recortar la imagen.
+     * En versiones anteriores o si no hay ventana de app, captura la pantalla completa.
      */
     fun captureScreenshot(onResult: (Bitmap?) -> Unit) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            onResult(null)
+            return
+        }
+        val appWindow = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            pickForegroundAppWindow()
+        } else null
+        if (appWindow != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val bounds = Rect()
+            appWindow.getBoundsInScreen(bounds)
+            val callback = object : TakeScreenshotCallback {
+                override fun onSuccess(screenshot: ScreenshotResult) {
+                    val raw = convertScreenshot(screenshot)
+                    onResult(raw?.let { composeToDisplay(it, bounds) })
+                }
+
+                override fun onFailure(errorCode: Int) {
+                    captureDisplay(onResult)
+                }
+            }
+            try {
+                takeScreenshotOfWindow(appWindow.id, mainExecutor, callback)
+            } catch (_: Throwable) {
+                captureDisplay(onResult)
+            }
+        } else {
+            captureDisplay(onResult)
+        }
+    }
+
+    private fun pickForegroundAppWindow(): android.view.accessibility.AccessibilityWindowInfo? {
+        val all = runCatching { windows }.getOrNull().orEmpty()
+            .filter { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION }
+        return all.firstOrNull { it.isActive || it.isFocused }
+            ?: all.firstOrNull { it.root != null }
+    }
+
+    private fun captureDisplay(onResult: (Bitmap?) -> Unit) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             onResult(null)
             return
@@ -239,16 +280,7 @@ class SssAccessibilityService : AccessibilityService() {
                 mainExecutor,
                 object : TakeScreenshotCallback {
                     override fun onSuccess(screenshot: ScreenshotResult) {
-                        val hb = screenshot.hardwareBuffer
-                        val bmp = try {
-                            Bitmap.wrapHardwareBuffer(hb, screenshot.colorSpace)
-                                ?.copy(Bitmap.Config.ARGB_8888, false)
-                        } catch (e: Throwable) {
-                            null
-                        } finally {
-                            hb.close()
-                        }
-                        onResult(bmp)
+                        onResult(convertScreenshot(screenshot))
                     }
 
                     override fun onFailure(errorCode: Int) {
@@ -256,9 +288,37 @@ class SssAccessibilityService : AccessibilityService() {
                     }
                 },
             )
-        } catch (e: Throwable) {
+        } catch (_: Throwable) {
             onResult(null)
         }
+    }
+
+    private fun convertScreenshot(screenshot: ScreenshotResult): Bitmap? {
+        val hb = screenshot.hardwareBuffer
+        return try {
+            Bitmap.wrapHardwareBuffer(hb, screenshot.colorSpace)
+                ?.copy(Bitmap.Config.ARGB_8888, false)
+        } catch (_: Throwable) {
+            null
+        } finally {
+            hb.close()
+        }
+    }
+
+    /** Coloca la captura de una ventana no pantalla completa en su posición real de pantalla. */
+    private fun composeToDisplay(bitmap: Bitmap, bounds: Rect): Bitmap {
+        val metrics = resources.displayMetrics
+        val w = metrics.widthPixels
+        val h = metrics.heightPixels
+        if (bounds.left == 0 && bounds.top == 0 && bitmap.width == w && bitmap.height == h) {
+            return bitmap
+        }
+        val full = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(full)
+        canvas.drawColor(Color.BLACK)
+        canvas.drawBitmap(bitmap, bounds.left.toFloat(), bounds.top.toFloat(), null)
+        bitmap.recycle()
+        return full
     }
 
     companion object {

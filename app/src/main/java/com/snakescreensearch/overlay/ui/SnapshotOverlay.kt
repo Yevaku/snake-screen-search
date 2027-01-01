@@ -10,7 +10,6 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
@@ -133,6 +132,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.snakescreensearch.ocr.OcrLanguage
 import com.snakescreensearch.overlay.CapsulePosition
 import com.snakescreensearch.overlay.ImageSelection
@@ -165,7 +165,6 @@ private enum class SearchMode { TEXT, IMAGE }
 private enum class ResultTab(val label: String) {
     ALL("Todo"),
     IMAGES("Imágenes"),
-    WEB("Web"),
 }
 
 private sealed interface SearchRequest {
@@ -209,7 +208,7 @@ fun SnapshotOverlay(
     onOpenTextSearch: (String, SearchProvider) -> Unit,
     onOpenImageSearch: (String, ImageProvider) -> Unit,
     onOpenResultUrl: (String) -> Unit,
-    onRecordHistory: (String, String) -> Unit,
+    onRecordHistory: (String, String, Bitmap?) -> Unit,
     onShareImage: () -> Unit,
     onTextProviderChange: (SearchProvider) -> Unit,
     onImageProviderChange: (ImageProvider) -> Unit,
@@ -217,6 +216,7 @@ fun SnapshotOverlay(
     onTranslationSourceChange: (TranslationSource) -> Unit,
     onTranslationTargetChange: (TranslationTarget) -> Unit,
     onOpenSettings: () -> Unit,
+    floatingButtonCenterPx: Offset?,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -259,7 +259,11 @@ fun SnapshotOverlay(
             is SearchRequest.Text -> normalized.provider.label
             is SearchRequest.Image -> "Imágenes · ${normalized.provider.label}"
         }
-        onRecordHistory(historyType, normalized.query.ifBlank { "imagen" })
+        onRecordHistory(
+            historyType,
+            normalized.query.ifBlank { "imagen" },
+            (normalized as? SearchRequest.Image)?.crop,
+        )
         activeRequest = normalized
         searchNonce += 1
         selectedTab = ResultTab.ALL
@@ -495,14 +499,12 @@ fun SnapshotOverlay(
 
             val bmp = snapshot.bitmap
             if (bmp != null) {
-                val topInsetDp = with(density) { snapshot.topInset.toDp() }
                 Image(
                     bitmap = bmp.asImageBitmap(),
                     contentDescription = "Captura de pantalla",
                     contentScale = ContentScale.FillBounds,
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(top = topInsetDp)
                         .graphicsLayer { alpha = captureAlpha },
                 )
             }
@@ -566,14 +568,23 @@ fun SnapshotOverlay(
                             when (val finalMode = mode) {
                                 is PointerMode.Lasso -> {
                                     snapshot.finishLasso(closeThresholdPx = 36.dp.toPx())
-                                    snapshot.selection?.let { query = it.text }
+                                    snapshot.selection?.let {
+                                        query = it.text
+                                        searchMode = SearchMode.TEXT
+                                    }
+                                    snapshot.imageSelection?.let {
+                                        query = it.ocrText
+                                        searchMode = SearchMode.IMAGE
+                                    }
+                                }
+                                is PointerMode.ResizeImage -> {
+                                    searchMode = SearchMode.IMAGE
                                     snapshot.imageSelection?.let { query = it.ocrText }
                                 }
-                                is PointerMode.ResizeImage,
                                 is PointerMode.DragStartHandle,
                                 is PointerMode.DragEndHandle -> {
+                                    searchMode = SearchMode.TEXT
                                     snapshot.selection?.let { query = it.text }
-                                    snapshot.imageSelection?.let { query = it.ocrText }
                                 }
                                 null -> {
                                     val insideImage = snapshot.imageSelection?.rect?.contains(
@@ -584,9 +595,11 @@ fun SnapshotOverlay(
                                         val hit = snapshot.selectAt(start.x, start.y, 26.dp.toPx())
                                         if (hit) {
                                             snapshot.selection?.let { query = it.text }
+                                            searchMode = SearchMode.TEXT
                                         } else {
                                             snapshot.clearAllSelections()
                                             query = ""
+                                            searchMode = SearchMode.TEXT
                                         }
                                         hideResults()
                                     }
@@ -818,11 +831,35 @@ fun SnapshotOverlay(
                     CapsulePosition.BOTTOM -> slideOutVertically(defaultSpatialInt) { it }
                 }
             }
+            val finalCapsuleCenter = when (position) {
+                CapsulePosition.BOTTOM -> Offset(
+                    screenW / 2f,
+                    screenH - with(density) { (28.dp + imeBottomDp + 27.dp).toPx() },
+                )
+                CapsulePosition.TOP -> Offset(
+                    screenW / 2f,
+                    with(density) { (64.dp + 27.dp).toPx() },
+                )
+                CapsulePosition.LEFT -> Offset(
+                    with(density) { (8.dp + 168.dp).toPx() },
+                    screenH / 2f,
+                )
+                CapsulePosition.RIGHT -> Offset(
+                    screenW - with(density) { (8.dp + 168.dp).toPx() },
+                    screenH / 2f,
+                )
+            }
+            val introStartCenter = floatingButtonCenterPx
+                ?: Offset(
+                    finalCapsuleCenter.x,
+                    screenH + with(density) { 27.dp.toPx() },
+                )
             if (!captureRevealed) {
                 IntroCapsule(
                     riseProgress = introRise.value,
                     expandProgress = introExpand.value,
-                    screenH = screenH,
+                    startCenterPx = introStartCenter,
+                    finalCenterPx = finalCapsuleCenter,
                     modifier = Modifier.align(capsuleAlign).padding(capsulePadding),
                 )
             }
@@ -830,7 +867,10 @@ fun SnapshotOverlay(
                 visible = visibilityState.targetState && captureRevealed,
                 enter = fadeIn(fastEffects),
                 exit = capsuleExit,
-                modifier = Modifier.align(capsuleAlign).padding(capsulePadding),
+                modifier = Modifier
+                    .align(capsuleAlign)
+                    .padding(capsulePadding)
+                    .zIndex(2f),
             ) {
                 AnimatedContent(
                     targetState = snapshot.translationActive,
@@ -892,12 +932,18 @@ fun SnapshotOverlay(
                                 val q = query.trim().ifBlank { snapshot.selection?.text.orEmpty() }.trim()
                                 if (searchMode == SearchMode.IMAGE) {
                                     val crop = snapshot.imageSelection?.let { snapshot.cropImageSelection() }
-                                    if (q.isEmpty() && (crop == null || !snapshot.imageProvider.supportsImageUpload)) {
+                                    if (q.isEmpty() && crop == null) {
                                         Toast.makeText(context, "Escribe o dibuja una zona", Toast.LENGTH_SHORT).show()
                                     } else {
+                                        var provider = snapshot.imageProvider
+                                        if (q.isEmpty() && crop != null && !provider.supportsImageUpload) {
+                                            provider = ImageProvider.YANDEX
+                                            onImageProviderChange(provider)
+                                            snapshot.imageProvider = provider
+                                        }
                                         query = q
                                         focusManager.clearFocus()
-                                        startSearch(SearchRequest.Image(q, snapshot.imageProvider, crop))
+                                        startSearch(SearchRequest.Image(q, provider, crop))
                                     }
                                 } else if (q.isEmpty()) {
                                     Toast.makeText(context, "Escribe o selecciona algo", Toast.LENGTH_SHORT).show()
@@ -1086,7 +1132,8 @@ private fun buildPath(points: List<Offset>): Path {
 private fun IntroCapsule(
     riseProgress: Float,
     expandProgress: Float,
-    screenH: Int,
+    startCenterPx: Offset,
+    finalCenterPx: Offset,
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
@@ -1096,6 +1143,9 @@ private fun IntroCapsule(
         (startWidth.toPx() + (endWidth.toPx() - startWidth.toPx()) * expandProgress.coerceIn(0f, 1f))
             .toDp()
     }
+    val remaining = 1f - riseProgress.coerceIn(0f, 1f)
+    val dx = (startCenterPx.x - finalCenterPx.x) * remaining
+    val dy = (startCenterPx.y - finalCenterPx.y) * remaining
     val bg by animateColorAsState(
         targetValue = lerp(
             MaterialTheme.colorScheme.primaryContainer,
@@ -1112,30 +1162,37 @@ private fun IntroCapsule(
         ),
         label = "intro_capsule_fg",
     )
-    val settleDistance = screenH * (1f - riseProgress.coerceIn(0f, 1f))
-    Surface(
-        modifier = modifier
-            .width(width)
-            .height(54.dp)
-            .graphicsLayer { translationY = settleDistance },
-        shape = RoundedCornerShape(50),
-        color = bg,
-        contentColor = fg,
-        tonalElevation = 4.dp,
-        shadowElevation = 10.dp,
+    Box(
+        modifier = modifier.width(endWidth).height(54.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Icon(
-                imageVector = Icons.Rounded.Search,
-                contentDescription = null,
-                modifier = Modifier
-                    .size(24.dp)
-                    .graphicsLayer {
-                        alpha = (1f - expandProgress * 1.15f).coerceIn(0f, 1f)
-                        scaleX = 1f + expandProgress * 0.25f
-                        scaleY = 1f + expandProgress * 0.25f
-                    },
-            )
+        Surface(
+            modifier = Modifier
+                .width(width)
+                .height(54.dp)
+                .graphicsLayer {
+                    translationX = dx
+                    translationY = dy
+                },
+            shape = RoundedCornerShape(50),
+            color = bg,
+            contentColor = fg,
+            tonalElevation = 4.dp,
+            shadowElevation = 10.dp,
+        ) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Rounded.Search,
+                    contentDescription = null,
+                    modifier = Modifier
+                        .size(24.dp)
+                        .graphicsLayer {
+                            alpha = (1f - expandProgress * 1.15f).coerceIn(0f, 1f)
+                            scaleX = 1f + expandProgress * 0.25f
+                            scaleY = 1f + expandProgress * 0.25f
+                        },
+                )
+            }
         }
     }
 }
@@ -1234,7 +1291,7 @@ private fun SearchCapsule(
         ) + fadeOut(MaterialTheme.motionScheme.fastEffectsSpec())
     }
     Surface(
-        modifier = modifier.animateContentSize(),
+        modifier = modifier,
         shape = if (providerMenuOpen) RoundedCornerShape(28.dp) else RoundedCornerShape(50),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         tonalElevation = 4.dp,
@@ -1519,7 +1576,7 @@ private fun TranslationCapsule(
         ) + fadeOut(MaterialTheme.motionScheme.fastEffectsSpec())
     }
     Surface(
-        modifier = modifier.animateContentSize(),
+        modifier = modifier,
         shape = if (openMenu != null) RoundedCornerShape(28.dp) else RoundedCornerShape(50),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         tonalElevation = 4.dp,
@@ -1818,7 +1875,7 @@ private fun SearchResultsPanel(
 
                     else -> {
                         val showImages = selectedTab == ResultTab.ALL || selectedTab == ResultTab.IMAGES
-                        val showWeb = selectedTab == ResultTab.ALL || selectedTab == ResultTab.WEB
+                        val showWeb = selectedTab == ResultTab.ALL
                         if (showImages && state.imageResults.isNotEmpty()) {
                             if (selectedTab == ResultTab.ALL) SectionTitle("Imágenes")
                             ImageResultsGrid(
@@ -1827,13 +1884,11 @@ private fun SearchResultsPanel(
                             )
                         }
                         if (showWeb && state.textResults.isNotEmpty()) {
-                            if (selectedTab == ResultTab.ALL) SectionTitle("Web")
                             state.textResults.forEach { item ->
                                 TextResultCard(item = item, onClick = { onOpenUrl(item.url) })
                             }
                         }
                         if ((selectedTab == ResultTab.IMAGES && state.imageResults.isEmpty()) ||
-                            (selectedTab == ResultTab.WEB && state.textResults.isEmpty()) ||
                             (selectedTab == ResultTab.ALL && state.imageResults.isEmpty() && state.textResults.isEmpty())
                         ) {
                             Text(

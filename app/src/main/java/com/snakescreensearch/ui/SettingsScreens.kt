@@ -5,6 +5,7 @@ package com.snakescreensearch.ui
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -19,9 +20,11 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -90,13 +93,17 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -119,6 +126,9 @@ import com.snakescreensearch.search.SearchProvider
 import com.snakescreensearch.translation.TranslationTarget
 import com.snakescreensearch.ui.theme.ThemeMode
 import com.snakescreensearch.ui.theme.rememberReducedMotion
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
 import kotlin.math.roundToInt
 
 enum class SettingsCategory(val title: String, val description: String) {
@@ -1282,6 +1292,7 @@ private fun HistoryDetail(
     history: List<HistoryEntry>,
     onClearHistory: () -> Unit,
 ) {
+    val context = LocalContext.current
     if (history.isEmpty()) {
         SettingCard(
             icon = Icons.Rounded.History,
@@ -1344,10 +1355,20 @@ private fun HistoryDetail(
                         ),
                         color = MaterialTheme.colorScheme.surfaceContainer,
                     ) {
+                        val imageFile = entry.imageFile?.let { name ->
+                            File(File(context.filesDir, "history"), File(name).name)
+                        }
                         ListItem(
                             colors = ListItemDefaults.colors(
                                 containerColor = MaterialTheme.colorScheme.surfaceContainer,
                             ),
+                            leadingContent = if (imageFile != null) {
+                                {
+                                    HistoryThumbnail(imageFile)
+                                }
+                            } else {
+                                null
+                            },
                             supportingContent = {
                                 Text(
                                     text = entry.type,
@@ -1366,6 +1387,43 @@ private fun HistoryDetail(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun HistoryThumbnail(file: File) {
+    val bitmap by produceState<ImageBitmap?>(initialValue = null, key1 = file.absolutePath, key2 = file.lastModified()) {
+        value = if (file.exists()) {
+            withContext(Dispatchers.IO) {
+                runCatching { BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap() }.getOrNull()
+            }
+        } else {
+            null
+        }
+    }
+    Box(
+        modifier = Modifier
+            .size(48.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+        contentAlignment = Alignment.Center,
+    ) {
+        val image = bitmap
+        if (image != null) {
+            Image(
+                bitmap = image,
+                contentDescription = "Recorte de la búsqueda",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            Icon(
+                imageVector = Icons.Rounded.ImageSearch,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(22.dp),
+            )
         }
     }
 }

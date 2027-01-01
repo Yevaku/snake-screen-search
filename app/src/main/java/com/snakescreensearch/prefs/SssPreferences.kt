@@ -1,6 +1,7 @@
 package com.snakescreensearch.prefs
 
 import android.content.Context
+import android.graphics.Bitmap
 import com.snakescreensearch.ocr.OcrLanguage
 import com.snakescreensearch.overlay.CapsulePosition
 import com.snakescreensearch.search.ImageProvider
@@ -9,12 +10,18 @@ import com.snakescreensearch.translation.TranslationSource
 import com.snakescreensearch.translation.TranslationTarget
 import com.snakescreensearch.ui.theme.ThemeMode
 import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.security.MessageDigest
 
 /** Entrada del historial local de búsquedas (nunca sale del dispositivo). */
 data class HistoryEntry(
     val type: String,
     val query: String,
     val timestamp: Long,
+    /** Nombre de archivo dentro de filesDir/history para búsquedas por imagen. */
+    val imageFile: String? = null,
 )
 
 /**
@@ -22,8 +29,8 @@ data class HistoryEntry(
  */
 class SssPreferences(context: Context) {
 
-    private val prefs =
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+    private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     var overlayEnabled: Boolean
         get() = prefs.getBoolean(KEY_OVERLAY_ENABLED, false)
@@ -88,18 +95,71 @@ class SssPreferences(context: Context) {
 
     // ------------------------------------------------------------- historial
 
-    fun addHistory(type: String, query: String) {
+    /** Guarda una copia pequeña del recorte buscado para mostrarla en el historial local. */
+    fun saveHistoryImage(bitmap: Bitmap): String? {
+        return runCatching {
+            val dir = historyDir()
+            val maxSide = 720
+            val maxDim = maxOf(bitmap.width, bitmap.height)
+            val scaled = if (maxDim > maxSide) {
+                val ratio = maxSide.toFloat() / maxDim
+                Bitmap.createScaledBitmap(
+                    bitmap,
+                    (bitmap.width * ratio).toInt().coerceAtLeast(1),
+                    (bitmap.height * ratio).toInt().coerceAtLeast(1),
+                    true,
+                )
+            } else {
+                bitmap
+            }
+            val bytes = ByteArrayOutputStream().use { out ->
+                scaled.compress(Bitmap.CompressFormat.JPEG, 86, out)
+                out.toByteArray()
+            }
+            if (scaled !== bitmap) scaled.recycle()
+            if (bytes.isEmpty()) return@runCatching null
+            val hash = MessageDigest.getInstance("SHA-256")
+                .digest(bytes)
+                .joinToString("") { "%02x".format(it) }
+                .take(24)
+            val name = "history_$hash.jpg"
+            val file = File(dir, name)
+            file.outputStream().use { it.write(bytes) }
+            name
+        }.getOrNull()
+    }
+
+    fun historyImageFile(name: String?): File? {
+        if (name.isNullOrBlank()) return null
+        return File(historyDir(), File(name).name)
+    }
+
+    fun addHistory(type: String, query: String, imageFile: String? = null) {
         val clean = query.replace('\n', ' ').replace(HISTORY_SEP, " ").trim()
         if (clean.isEmpty()) return
         val list = historyEntries().toMutableList()
-        list.removeAll { it.type == type && it.query.equals(clean, ignoreCase = true) }
-        list.add(0, HistoryEntry(type, clean, System.currentTimeMillis()))
+        if (imageFile == null) {
+            list.removeAll {
+                it.type == type && it.query.equals(clean, ignoreCase = true) && it.imageFile == null
+            }
+        } else {
+            list.removeAll { it.imageFile == imageFile }
+        }
+        list.add(0, HistoryEntry(type, clean, System.currentTimeMillis(), imageFile))
         while (list.size > MAX_HISTORY) list.removeAt(list.size - 1)
         val arr = JSONArray()
         list.forEach { entry ->
-            arr.put("${entry.type}$HISTORY_SEP${entry.query}$HISTORY_SEP${entry.timestamp}")
+            arr.put(
+                JSONObject().apply {
+                    put("type", entry.type)
+                    put("query", entry.query)
+                    put("timestamp", entry.timestamp)
+                    if (!entry.imageFile.isNullOrBlank()) put("image", entry.imageFile)
+                },
+            )
         }
         prefs.edit().putString(KEY_HISTORY, arr.toString()).apply()
+        cleanupHistoryFiles(list)
     }
 
     fun historyEntries(): List<HistoryEntry> {
@@ -108,15 +168,50 @@ class SssPreferences(context: Context) {
             val arr = JSONArray(raw)
             buildList {
                 for (i in 0 until arr.length()) {
-                    val parts = arr.getString(i).split(HISTORY_SEP)
-                    if (parts.size >= 3) {
-                        add(
-                            HistoryEntry(
-                                type = parts[0],
-                                query = parts.drop(1).dropLast(1).joinToString(HISTORY_SEP),
-                                timestamp = parts.last().toLongOrNull() ?: 0L,
-                            ),
-                        )
+                    val item = arr.opt(i)
+                    when (item) {
+                        is JSONObject -> {
+                            val type = item.optString("type").trim()
+                            val query = item.optString("query").trim()
+                            if (type.isNotEmpty() || query.isNotEmpty()) {
+                                add(
+                                    HistoryEntry(
+                                        type = type,
+                                        query = query,
+                                        timestamp = item.optLong("timestamp", 0L),
+                                        imageFile = item.optString("image").takeIf { it.isNotBlank() },
+                                    ),
+                                )
+                            }
+                        }
+                        is String -> {
+                            if (item.trimStart().startsWith("{")) {
+                                val obj = runCatching { JSONObject(item) }.getOrNull() ?: continue
+                                val type = obj.optString("type").trim()
+                                val query = obj.optString("query").trim()
+                                if (type.isNotEmpty() || query.isNotEmpty()) {
+                                    add(
+                                        HistoryEntry(
+                                            type = type,
+                                            query = query,
+                                            timestamp = obj.optLong("timestamp", 0L),
+                                            imageFile = obj.optString("image").takeIf { it.isNotBlank() },
+                                        ),
+                                    )
+                                }
+                            } else {
+                                val parts = item.split(HISTORY_SEP)
+                                if (parts.size >= 3) {
+                                    add(
+                                        HistoryEntry(
+                                            type = parts[0],
+                                            query = parts.drop(1).dropLast(1).joinToString(HISTORY_SEP),
+                                            timestamp = parts.last().toLongOrNull() ?: 0L,
+                                        ),
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -125,6 +220,20 @@ class SssPreferences(context: Context) {
 
     fun clearHistory() {
         prefs.edit().remove(KEY_HISTORY).apply()
+        runCatching {
+            historyDir().listFiles()?.forEach { it.delete() }
+        }
+    }
+
+    private fun historyDir(): File = File(appContext.filesDir, "history").apply { mkdirs() }
+
+    private fun cleanupHistoryFiles(entries: List<HistoryEntry>) {
+        runCatching {
+            val referenced = entries.mapNotNull { it.imageFile }.toSet()
+            File(appContext.filesDir, "history").listFiles()?.forEach { file ->
+                if (file.name !in referenced) file.delete()
+            }
+        }
     }
 
     companion object {

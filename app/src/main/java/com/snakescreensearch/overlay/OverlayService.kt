@@ -25,6 +25,7 @@ import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.Toast
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.ComposeView
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -221,18 +222,18 @@ class OverlayService : Service() {
         if (snapshotState.active) return
 
         val acc = SssAccessibilityService.instance
-        val statusBarHeight = systemBarHeight("status_bar_height", 24 * resources.displayMetrics.density)
         // Solo se usa el OCR local para las cajas de texto; los nodos de accesibilidad
         // tienen límites imprecisos y provocaban resaltados/traducciones erróneas.
-        snapshotState.prepare(emptyList(), topInset = statusBarHeight)
+        snapshotState.prepare(emptyList())
         snapshotState.provider = prefs.searchProvider
         snapshotState.imageProvider = prefs.imageProvider
         snapshotState.ocrLanguage = prefs.ocrLanguage
         snapshotState.translationSource = prefs.translationSource
         snapshotState.translationTarget = prefs.translationTarget
         capsuleState.expanded = true
-        // Retiramos la ventana de la cápsula y la zona de gestos (no basta con GONE:
-        // el compositor puede conservar su último fotograma y colarlo en la captura).
+        val floatingCenter = if (prefs.floatingCapsuleVisible) floatingButtonCenterPx() else null
+        // Retiramos la ventana de la cápsula (no basta con GONE: el compositor puede
+        // conservar su último fotograma y colarlo en la captura).
         removeCapsuleWindow()
 
         if (acc == null) {
@@ -241,35 +242,50 @@ class OverlayService : Service() {
                 "Activa «Lectura de pantalla de SSS» en Accesibilidad",
                 Toast.LENGTH_LONG,
             ).show()
-            showSnapshotWindow()
+            showSnapshotWindow(floatingCenter)
             return
         }
 
-        // Captura inmediata: la burbuja ya se retiró; esperamos un par de frames
-        // para que el compositor aplique la retirada y no aparezca en la captura.
         mainHandler.postDelayed({
             if (!snapshotState.active) return@postDelayed
             acc.captureScreenshot { bitmap ->
                 mainHandler.post {
                     if (snapshotState.active) {
-                        val cropped = if (bitmap != null && bitmap.height > statusBarHeight) {
-                            Bitmap.createBitmap(
-                                bitmap,
-                                0,
-                                statusBarHeight,
-                                bitmap.width,
-                                bitmap.height - statusBarHeight,
-                            )
-                        } else {
-                            bitmap
-                        }
-                        snapshotState.bitmap = cropped
-                        showSnapshotWindow()
-                        if (cropped != null) startOcr(cropped)
+                        snapshotState.bitmap = bitmap
+                        showSnapshotWindow(floatingCenter)
+                        if (bitmap != null) startOcr(bitmap)
                     }
                 }
             }
-        }, 120)
+        }, 150)
+    }
+
+    /** Centro en pantalla del botón flotante, o su posición prevista si está oculto temporalmente. */
+    private fun floatingButtonCenterPx(): Offset? {
+        val view = capsuleView
+        if (view != null && view.width > 0 && view.height > 0) {
+            val loc = IntArray(2)
+            view.getLocationOnScreen(loc)
+            return Offset(loc[0] + view.width / 2f, loc[1] + view.height / 2f)
+        }
+        val density = resources.displayMetrics.density
+        val margin = 12f * density
+        val halfSize = 30f * density
+        val metrics = resources.displayMetrics
+        val screenW = metrics.widthPixels.toFloat()
+        val screenH = metrics.heightPixels.toFloat()
+        return when (prefs.capsulePosition) {
+            CapsulePosition.LEFT -> Offset(margin + halfSize, screenH / 2f)
+            CapsulePosition.RIGHT -> Offset(screenW - margin - halfSize, screenH / 2f)
+            CapsulePosition.TOP -> Offset(
+                screenW / 2f,
+                margin + systemBarHeight("status_bar_height", 24 * density) + halfSize,
+            )
+            CapsulePosition.BOTTOM -> Offset(
+                screenW / 2f,
+                screenH - margin - systemBarHeight("navigation_bar_height", 24 * density) - halfSize,
+            )
+        }
     }
 
     /**
@@ -282,20 +298,9 @@ class OverlayService : Service() {
         val languages = prefs.ocrLanguage.tessLanguages
         ocrExecutor.execute {
             val words = runCatching { ocrEngine.recognize(bitmap, languages) }.getOrElse { emptyList() }
-            val offset = snapshotState.topInset
-            val shifted = words.map { node ->
-                node.copy(
-                    bounds = Rect(
-                        node.bounds.left,
-                        node.bounds.top + offset,
-                        node.bounds.right,
-                        node.bounds.bottom + offset,
-                    ),
-                )
-            }
             mainHandler.post {
                 if (snapshotState.active) {
-                    snapshotState.finishOcr(token, shifted)
+                    snapshotState.finishOcr(token, words)
                 } else {
                     snapshotState.failOcr(token)
                 }
@@ -303,19 +308,15 @@ class OverlayService : Service() {
         }
     }
 
-    private fun showSnapshotWindow() {
+    private fun showSnapshotWindow(floatingButtonCenterPx: Offset?) {
         if (snapshotView != null) return
         // En Android 11+ las barras del sistema se ocultan con WindowInsetsController;
-        // FLAG_FULLSCREEN solo se usa como respaldo en versiones anteriores.
-        val baseFlags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
-        val flags = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-            @Suppress("DEPRECATION")
-            val fullscreenFlag = WindowManager.LayoutParams.FLAG_FULLSCREEN
-            baseFlags or fullscreenFlag
-        } else {
-            baseFlags
-        }
+        // FLAG_FULLSCREEN se mantiene como respaldo en versiones anteriores.
+        @Suppress("DEPRECATION")
+        val fullscreenFlag = WindowManager.LayoutParams.FLAG_FULLSCREEN
+        val flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+            fullscreenFlag
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -356,7 +357,10 @@ class OverlayService : Service() {
                         onOpenTextSearch = { text, provider -> searchOnWeb(text, provider) },
                         onOpenImageSearch = { text, provider -> searchImageOnWeb(text, provider) },
                         onOpenResultUrl = { url -> openUrl(url) },
-                        onRecordHistory = { type, query -> prefs.addHistory(type, query) },
+                        onRecordHistory = { type, query, crop ->
+                            val imageFile = crop?.let { prefs.saveHistoryImage(it) }
+                            prefs.addHistory(type, query, imageFile)
+                        },
                         onShareImage = { shareImageSelection() },
                         onTextProviderChange = { provider ->
                             snapshotState.provider = provider
@@ -386,6 +390,7 @@ class OverlayService : Service() {
                             exitSnapshotMode()
                             openSettings()
                         },
+                        floatingButtonCenterPx = floatingButtonCenterPx,
                     )
                 }
                 }
@@ -393,6 +398,17 @@ class OverlayService : Service() {
         }
         snapshotView = view
         windowManager.addView(view, params)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            view.post {
+                runCatching {
+                    view.windowInsetsController?.apply {
+                        systemBarsBehavior =
+                            WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                        hide(WindowInsets.Type.statusBars())
+                    }
+                }
+            }
+        }
     }
 
     private fun removeCapsuleWindow() {

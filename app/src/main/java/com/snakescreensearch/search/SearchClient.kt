@@ -63,13 +63,24 @@ object SearchClient {
         query: String,
         crop: Bitmap? = null,
     ): List<ImageResultItem> = withContext(Dispatchers.IO) {
-        if (provider == ImageProvider.GOOGLE && crop != null) {
-            val reverse = runCatching { searchGoogleByImage(crop) }.getOrNull()
-            if (!reverse.isNullOrEmpty()) return@withContext reverse
+        if (crop != null && provider == ImageProvider.GOOGLE) {
+            val reverse = runCatching { searchGoogleByImage(crop) }.getOrNull().orEmpty()
+            if (reverse.isNotEmpty()) return@withContext reverse
+            // Google Lens suele responder con una página que exige JS; se usa la
+            // búsqueda inversa de Yandex como respaldo para que buscar el recorte
+            // funcione sin escribir texto.
+            val yandexReverse = runCatching { searchYandexByImage(crop) }.getOrNull().orEmpty()
+            if (yandexReverse.isNotEmpty()) return@withContext yandexReverse
         }
-        if (provider == ImageProvider.YANDEX && crop != null) {
-            val reverse = runCatching { searchYandexByImage(crop) }.getOrNull()
-            if (!reverse.isNullOrEmpty()) return@withContext reverse
+        if (crop != null && provider == ImageProvider.YANDEX) {
+            val reverse = runCatching { searchYandexByImage(crop) }.getOrNull().orEmpty()
+            if (reverse.isNotEmpty()) return@withContext reverse
+        }
+        // Cualquier proveedor sin subida de imagen puede buscar el recorte sin texto
+        // mediante la búsqueda inversa de Yandex.
+        if (crop != null && query.isBlank() && provider != ImageProvider.GOOGLE) {
+            val reverse = runCatching { searchYandexByImage(crop) }.getOrNull().orEmpty()
+            if (reverse.isNotEmpty()) return@withContext reverse
         }
         if (query.isBlank()) return@withContext emptyList()
         when (provider) {
@@ -120,34 +131,72 @@ object SearchClient {
     }
 
     private fun searchGoogle(query: String): List<SearchResultItem> {
+        val direct = runCatching { searchGoogleWebHtml(query) }.getOrNull().orEmpty()
+        if (direct.isNotEmpty()) return direct
+        val news = runCatching { searchGoogleNewsRss(query) }.getOrNull().orEmpty()
+        if (news.isNotEmpty()) return news
+        val books = runCatching { searchGoogleBooks(query) }.getOrNull().orEmpty()
+        if (books.isNotEmpty()) return books
+        // Último respaldo si todos los endpoints de Google están bloqueados por red.
+        return runCatching { searchBing(query) }.getOrNull().orEmpty()
+    }
+
+    private fun searchGoogleWebHtml(query: String): List<SearchResultItem> {
         val lang = Locale.getDefault().language
-        val html = runCatching {
-            fetchText(
-                "https://www.google.com/search?q=${Uri.encode(query)}&num=10&hl=$lang&gbv=1",
-                referer = "https://www.google.com/",
-            )
-        }.getOrNull()
-        if (html != null) {
-            val out = ArrayList<SearchResultItem>()
-            val seen = HashSet<String>()
-            val linkRegex = Regex(
-                "<a[^>]+href=\"(/url\\?q=|https?://)([^\"&]+)[^\"]*\"[^>]*>(.*?)</a>",
-                setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
-            )
-            for (match in linkRegex.findAll(html)) {
-                val rawUrl = match.groupValues[2].let { decodeHtmlEntities(it) }
-                val url = if (match.groupValues[1] == "/url?q=") {
-                    runCatching { Uri.decode(rawUrl) }.getOrDefault(rawUrl)
-                } else "https://$rawUrl"
-                if (url.contains("google.com") || !url.startsWith("http")) continue
-                val title = stripHtml(match.groupValues[3])
-                if (title.length < 6 || !seen.add(url)) continue
-                out.add(SearchResultItem(title.take(120), "", url))
-                if (out.size >= 8) break
-            }
-            if (out.isNotEmpty()) return out
+        val html = fetchText(
+            "https://www.google.com/search?q=${Uri.encode(query)}&num=10&hl=$lang&gbv=1",
+            referer = "https://www.google.com/",
+        )
+        val out = ArrayList<SearchResultItem>()
+        val seen = HashSet<String>()
+        val linkRegex = Regex(
+            "<a[^>]+href=\"(/url\\?q=|https?://)([^\"&]+)[^\"]*\"[^>]*>(.*?)</a>",
+            setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
+        )
+        for (match in linkRegex.findAll(html)) {
+            val rawUrl = match.groupValues[2].let { decodeHtmlEntities(it) }
+            val url = if (match.groupValues[1] == "/url?q=") {
+                runCatching { Uri.decode(rawUrl) }.getOrDefault(rawUrl)
+            } else "https://$rawUrl"
+            if (url.contains("google.com") || !url.startsWith("http")) continue
+            val title = stripHtml(match.groupValues[3])
+            if (title.length < 6 || !seen.add(url)) continue
+            out.add(SearchResultItem(title.take(120), "", url))
+            if (out.size >= 8) break
         }
-        return searchGoogleNewsRss(query)
+        return out
+    }
+
+    private fun searchGoogleBooks(query: String): List<SearchResultItem> {
+        val xml = fetchText(
+            "https://www.google.com/books/feeds/volumes?q=${Uri.encode(query)}&max-results=8",
+            referer = "https://books.google.com/",
+        )
+        val entryRegex = Regex("<entry>(.*?)</entry>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+        val titleRegex = Regex("<title[^>]*>(.*?)</title>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+        val descRegex = Regex("<dc:description>(.*?)</dc:description>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+        val linkTagRegex = Regex("<link\\b[^>]*>", RegexOption.IGNORE_CASE)
+        val hrefRegex = Regex("href=['\"]([^'\"]+)['\"]", RegexOption.IGNORE_CASE)
+        val out = ArrayList<SearchResultItem>()
+        for (match in entryRegex.findAll(xml)) {
+            val body = match.groupValues[1]
+            val title = titleRegex.find(body)?.groupValues?.getOrNull(1)?.let { stripHtml(it) }.orEmpty()
+            if (title.isEmpty()) continue
+            val linkTag = linkTagRegex.findAll(body).firstOrNull { tag ->
+                val v = tag.value
+                v.contains("rel='alternate'") || v.contains("rel=\"alternate\"")
+            }?.value.orEmpty()
+            val href = hrefRegex.find(linkTag)?.groupValues?.getOrNull(1)
+                ?.let { decodeHtmlEntities(it) }
+                ?.replaceFirst("http://books.google.", "https://books.google.")
+                .orEmpty()
+            if (!href.startsWith("http")) continue
+            val desc = descRegex.find(body)?.groupValues?.getOrNull(1)
+                ?.let { stripHtml(it) }.orEmpty()
+            out.add(SearchResultItem(title.take(120), desc.take(240), href))
+            if (out.size >= 8) break
+        }
+        return out
     }
 
     private fun searchGoogleNewsRss(query: String): List<SearchResultItem> {
@@ -429,7 +478,17 @@ object SearchClient {
                 "https://www.google.com/search?tbm=isch&q=${Uri.encode(query)}&hl=${Locale.getDefault().language}",
                 referer = "https://www.google.com/",
             )
-        }.getOrNull() ?: return emptyList()
+        }.getOrNull()
+        val parsed = if (html != null) parseGoogleImageHtml(html, query) else emptyList()
+        if (parsed.isNotEmpty()) return parsed
+        // Google suele devolver una página con JavaScript obligatorio ("enablejs").
+        // Se usa Bing Images como respaldo cuando su HTML/JSON no es utilizable.
+        val bing = runCatching { searchBingImages(query) }.getOrNull().orEmpty()
+        if (bing.isNotEmpty()) return bing
+        return runCatching { searchYandexImages(query) }.getOrNull().orEmpty()
+    }
+
+    private fun parseGoogleImageHtml(html: String, query: String): List<ImageResultItem> {
         val out = ArrayList<ImageResultItem>()
         val seen = HashSet<String>()
         val urlRegex = Regex(
@@ -755,7 +814,8 @@ object SearchClient {
 
     private fun stripHtml(input: String): String {
         if (input.isBlank()) return ""
-        val noTags = input.replace(Regex("<[^>]*>"), " ")
+        val decoded = decodeHtmlEntities(input)
+        val noTags = decoded.replace(Regex("<[^>]*>"), " ")
         return decodeHtmlEntities(noTags).replace(Regex("\\s+"), " ").trim()
     }
 

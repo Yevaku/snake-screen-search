@@ -8,8 +8,8 @@
 
 ## Características
 
-- **Cápsula flotante**: burbuja en las 4 posiciones configurables (por defecto abajo), con **animación de entrada** (círculo que asciende desde abajo y se expande hasta la cápsula) y menús desplegables **conectados** a la propia cápsula. Se puede ocultar el botón y dejar solo el atajo del asistente o la barra de gestos.
-- **Activación** por pulsación sostenida, **botón de inicio / gesto de asistente**, **pulsación larga de la barra de gestos** (compatible con One UI/Samsung y AOSP) o botón Assist. La captura excluye la barra de estado, bloquea la orientación original y se revela tras la animación de entrada.
+- **Cápsula flotante**: burbuja en las 4 posiciones configurables (por defecto abajo), con **animación de entrada** (círculo que asciende desde abajo y se expande hasta la cápsula) y menús desplegables **conectados** a la propia cápsula que se dibujan por encima de los resultados y permanecen anclados al cerrarse. Se puede ocultar el botón y dejar solo el atajo del asistente o la barra de gestos; con el botón oculto, la cápsula entra desde fuera de la pantalla por abajo.
+- **Activación** por pulsación sostenida, **botón de inicio / gesto de asistente**, **pulsación larga de la barra de gestos** (compatible con One UI/Samsung y AOSP) o botón Assist. La captura es de pantalla completa sin barras del sistema (sin recortar el bitmap), bloquea la orientación original y se revela tras la animación de entrada.
 - **OCR 100 % local con Tesseract**: modelos `tessdata_best` para español e inglés y `tessdata_fast` para el resto; preprocesado (gris, inversión de tema oscuro y escala) y filtros de confianza. Solo se usan cajas del OCR (no de accesibilidad) para evitar detecciones falsas.
 - **Selección por toque**: una palabra se resalta y muestra asas estilo selección de Android que se pueden arrastrar para ampliar; toolbar con **Copiar · Buscar · Traducir**.
 - **Lazo (lasso) libre**:
@@ -17,11 +17,12 @@
   - **línea abierta** sobre texto → selecciona las palabras que quedan justo debajo/tocadas por el trazo.
 - **Traducción 100 % local en pantalla**: al pulsar Traducir la cápsula cambia a `origen → destino` con listas conectadas; traduce bloques por párrafo, ajusta tamaño/posición para cubrir el texto original y se restaura al salir. Sin red: diccionario offline ES↔EN ampliado (miles de palabras y frases) en `assets/dict`.
 - **Búsqueda**:
-  - Texto: **Google**, DuckDuckGo, Wikipedia, Bing, Yandex, Brave y Mojeek.
-  - Imágenes: **Google** (incluye subida a Lens), DuckDuckGo, Bing, Yandex (búsqueda inversa por recorte), Openverse y Wikimedia Commons.
+  - Texto: **Google** (con respaldo automático Google News RSS / Google Books / Bing si el HTML directo devuelve un muro anti-bot), DuckDuckGo, Wikipedia, Bing, Yandex, Brave y Mojeek.
+  - Imágenes: **Google** (incluye subida a Lens), DuckDuckGo, Bing, Yandex (búsqueda inversa por recorte), Openverse y Wikimedia Commons; Google Images usa Bing/Yandex como respaldo si el HTML directo no devuelve resultados.
   - Selector vertical conectado a la cápsula; cambia automáticamente a proveedores de imagen al buscar una imagen.
-  - Resultados grandes con pestañas **Todo / Imágenes / Web**; al tocar se abren en el navegador.
-  - Recortes sin texto OCR: se comparten como PNG mediante el selector del sistema.
+  - Resultados grandes con pestañas **Todo / Imágenes**; al tocar se abren en el navegador.
+  - Los recortes se pueden buscar **sin escribir texto** (subida directa o búsqueda inversa Yandex) y compartir como PNG mediante el selector del sistema.
+  - **Historial local con miniaturas**: las búsquedas de imagen guardan una miniatura JPEG del recorte en `filesDir/history`, con deduplicación por hash y limpieza al borrar/recortar el historial; las entradas antiguas en formato de texto siguen siendo legibles.
 - **Ajustes por categorías** en tarjetas: Activación y cápsula, Búsqueda, Idiomas, Apariencia (incluye **idioma de la app**), Historial y Acerca de.
 - **Idioma de la app**: catálogo de 249 idiomas (por defecto sigue el idioma del sistema) con traducciones de interfaz en `assets/i18n`.
 - **Listas de idiomas OCR/traducción** ampliadas a todo el catálogo; detección del idioma del sistema.
@@ -66,13 +67,14 @@ La descarga de Tesseract4Android requiere acceso a JitPack la primera vez (`sett
 - **Asistente del sistema (`assist/`)**: `SssVoiceInteractionService`, sesión y `SssAssistActivity` (ACTION_ASSIST) para activar SSS con la pulsación larga de Inicio o el gesto de asistente. Si el fabricante no permite solicitar el rol desde la app, se abre el selector de asistente digital del sistema.
 - **OcrEngine**: Tesseract4Android (Apache 2.0) con `tessdata_fast` en `assets/tessdata` (`spa`, `eng`, `fra`, `deu`, `por`, `ita`, `rus`), PSM sparse text y filtro de confianza.
 - **LocalTranslator**: traducción offline ES↔EN con diccionarios en `assets/dict` (miles de palabras/frases), detección de idioma y ajuste de texto; sin peticiones de red.
-- **SssPreferences**: SharedPreferences para configuración e historial local (máx. 30 entradas, nunca sale del dispositivo).
+- **SssPreferences**: SharedPreferences para configuración e historial local en JSON (máx. 30 entradas, nunca sale del dispositivo), con miniaturas JPEG de recortes y compatibilidad con el formato anterior.
 
 ## Limitaciones conocidas
 
 - La traducción es local y offline; el diccionario ES↔EN cubre vocabulario y frases frecuentes, pero no es un modelo neuronal y la calidad en textos largos es limitada. Las listas incluyen todos los idiomas del catálogo para futuras ampliaciones locales.
 - El OCR incluido cubre siete idiomas; se pueden añadir más `*.traineddata` en `assets/tessdata` y registrarlos en `OcrLanguage`.
-- La búsqueda de imágenes usa el texto OCR de la zona como consulta en el proveedor de imágenes elegido (no hay subida reversa de imágenes ni servicios propietarios).
+- La búsqueda de imágenes usa el texto OCR de la zona como consulta cuando existe; si no hay texto, usa búsqueda inversa por recorte (Google Lens si está disponible o Yandex como respaldo), sin SDK ni servicios propietarios.
+- En Android < 14 la captura usa `takeScreenshot` de pantalla completa (API 30+); en Android 14+ se captura la ventana en primer plano a tamaño completo para excluir las barras del sistema sin recortar la imagen.
 - En Android < 11 no está disponible la captura de pantalla de Accesibilidad.
 - Las apps que ocultan overlays de terceros no muestran la cápsula.
 
