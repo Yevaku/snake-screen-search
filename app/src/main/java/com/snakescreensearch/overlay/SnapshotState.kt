@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.Rect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
@@ -77,7 +78,7 @@ class SnapshotState {
     var imageSelection by mutableStateOf<ImageSelection?>(null)
 
     /** Trazo que se está dibujando actualmente (para la estela visual). */
-    var lasso by mutableStateOf<List<Offset>>(emptyList())
+    val lasso = mutableStateListOf<Offset>()
     var lassoActive by mutableStateOf(false)
 
     /** True mientras el OCR local está procesando la captura. */
@@ -118,7 +119,7 @@ class SnapshotState {
         rebuildOrdered()
         nodesVersion += 1
         clearAllSelections()
-        lasso = emptyList()
+        lasso.clear()
         lassoActive = false
         patches = emptyList()
         translationActive = false
@@ -232,7 +233,8 @@ class SnapshotState {
 
     fun beginLasso(point: Offset) {
         lassoActive = true
-        lasso = listOf(point)
+        lasso.clear()
+        lasso.add(point)
         selection = null
         imageSelection = null
         rangeStart = -1
@@ -243,7 +245,7 @@ class SnapshotState {
         if (!lassoActive) return
         val last = lasso.lastOrNull()
         if (last == null || (last - point).getDistance() > 2f) {
-            lasso = lasso + point
+            lasso.add(point)
         }
     }
 
@@ -255,9 +257,9 @@ class SnapshotState {
      *    o tocadas por el trazo.
      */
     fun finishLasso(closeThresholdPx: Float = 90f) {
-        val points = lasso
+        val points = lasso.toList()
         lassoActive = false
-        lasso = emptyList()
+        lasso.clear()
         if (points.size < 3) return
 
         val minX = points.minOf { it.x }.toInt()
@@ -459,12 +461,18 @@ class SnapshotState {
     /** Bloques de todo el texto detectado para traducir de forma asíncrona. */
     fun allTranslationUnits(): List<Pair<Rect, String>> = translationSegments()
 
-    /** Aplica las traducciones ya calculadas como parches in situ. */
+    /** Aplica las traducciones ya calculadas como parches in situ (un solo cambio de estado). */
     fun applyTranslations(units: List<Pair<Rect, String>>) {
+        if (units.isEmpty()) return
+        val result = patches.toMutableList()
         units.forEach { (rect, translated) ->
             val clean = translated.trim()
-            if (clean.isNotBlank()) addPatch(rect, clean)
+            if (clean.isBlank()) return@forEach
+            val patch = createPatch(rect, clean) ?: return@forEach
+            result.removeAll { old -> patchesOverlap(old.rect, patch.rect) }
+            result.add(patch)
         }
+        patches = result
     }
 
     /** Reemplaza en pantalla el texto seleccionado por su traducción (síncrono). */
@@ -652,8 +660,8 @@ class SnapshotState {
         if (text.isNotEmpty()) out.add(r to text)
     }
 
-    private fun addPatch(rect: Rect, text: String) {
-        if (rect.width() <= 0 || rect.height() <= 0) return
+    private fun createPatch(rect: Rect, text: String): TranslationPatch? {
+        if (rect.width() <= 0 || rect.height() <= 0) return null
         val bmp = bitmap
         val target = Rect(rect)
         if (bmp != null) {
@@ -666,15 +674,16 @@ class SnapshotState {
             target.bottom = target.bottom.coerceIn(target.top + 1, bottom)
         }
         val (bg, fg) = colorsFor(target, rect)
-        val patch = TranslationPatch(target, text, bg, fg)
-        patches = patches.filterNot { old ->
-            val inter = Rect(old.rect)
-            if (!inter.intersect(target)) return@filterNot false
-            val oldArea = old.rect.width().toLong() * old.rect.height()
-            val newArea = target.width().toLong() * target.height()
-            val interArea = inter.width().toLong() * inter.height()
-            interArea * 2 >= minOf(oldArea, newArea)
-        } + patch
+        return TranslationPatch(target, text, bg, fg)
+    }
+
+    private fun patchesOverlap(old: Rect, new: Rect): Boolean {
+        val inter = Rect(old)
+        if (!inter.intersect(new)) return false
+        val oldArea = old.width().toLong() * old.height()
+        val newArea = new.width().toLong() * new.height()
+        val interArea = inter.width().toLong() * inter.height()
+        return interArea * 2 >= minOf(oldArea, newArea)
     }
 
     /**
@@ -796,7 +805,7 @@ class SnapshotState {
         nodes = emptyList()
         orderedCache = emptyList()
         clearAllSelections()
-        lasso = emptyList()
+        lasso.clear()
         lassoActive = false
         ocrRunning = false
         patches = emptyList()

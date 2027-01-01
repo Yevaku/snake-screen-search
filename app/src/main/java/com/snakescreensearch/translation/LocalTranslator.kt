@@ -123,16 +123,15 @@ class LocalTranslator(context: Context? = null) {
      */
     fun detectLanguage(text: String): String? {
         val lower = text.lowercase(Locale.ROOT)
-        val words = Regex("[\\p{L}]+").findAll(lower).map { it.value }.toList()
+        val words = WORD_REGEX.findAll(lower).map { it.value }.toList()
         if (words.isEmpty()) return null
 
         var score = 0
         score += words.count { it in ES_STOPWORDS } * 2
         score -= words.count { it in EN_STOPWORDS } * 2
         score += lower.count { it in "ñáéíóúü¿¡" } * 3
-        val ambiguous = ES_EN.keys.intersect(EN_ES.keys)
-        score += words.count { it in ES_EN && it !in ambiguous }
-        score -= words.count { it in EN_ES && it !in ambiguous }
+        score += words.count { it in ES_EN && it !in AMBIGUOUS_ES_EN }
+        score -= words.count { it in EN_ES && it !in AMBIGUOUS_ES_EN }
 
         return when {
             score > 0 -> "es"
@@ -148,6 +147,9 @@ class LocalTranslator(context: Context? = null) {
     }
 
     private companion object {
+        val WORD_REGEX = Regex("[\\p{L}]+")
+        val AMBIGUOUS_ES_EN: Set<String> by lazy { ES_EN.keys.intersect(EN_ES.keys) }
+
         val ES_STOPWORDS = setOf(
             "el", "la", "los", "las", "un", "una", "unos", "unas", "de", "del", "al",
             "a", "en", "con", "por", "para", "que", "y", "o", "u", "es", "son",
