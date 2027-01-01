@@ -21,7 +21,9 @@
 
 FOSS screen search, translation and text selection alternative to Circle to Search. Private, no telemetry, offline-first.
 
-> **Note**: This is a personal weekend project I made to have a Circle to Search alternative on phones without Google. I didn't intend to make it public but I want to share it in case it's useful to others. I want to clarify that all of this project was made with AI, or "vibe-coded", if you don't like it being like that that's fine, I'm in a gray area on this topic and plus this was only a private project before.
+> **Note**: I made this as a weekend project to get a Circle to Search alternative on phones without Google. It was originally private, but I'm sharing it in case it's useful to someone. It's fully vibe-coded, which I know isn't for everyone.
+>
+> If you'd rather not use a vibe-coded app, check out [Circle To Search by AKS-Labs](https://github.com/AKS-Labs/CircleToSearch#core-features). It's a pretty good project. I'm not affiliated with them btw.
 
 ## Screenshots & GIFs
 
