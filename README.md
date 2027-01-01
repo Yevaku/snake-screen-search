@@ -1,36 +1,8 @@
 # Snake Screen Search (SSS)
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/banner_dark.svg">
-  <img alt="Snake Screen Search" src=".github/assets/banner_light.svg">
-</picture>
-
-<p align="center">
-  <img alt="MIT license" src="https://img.shields.io/badge/license-MIT-8FB5F6">
-  <img alt="Android 8.0+" src="https://img.shields.io/badge/Android-8.0%2B-8FB5F6">
-  <img alt="Kotlin and Jetpack Compose" src="https://img.shields.io/badge/Kotlin-Jetpack%20Compose-8FB5F6">
-</p>
-
-<p align="center">
-  <a href="https://github.com/Yevaku/snake-screen-search/releases/latest/download/app-debug.apk">
-    <img alt="Download APK" src="https://img.shields.io/badge/Download-APK-8FB5F6?style=for-the-badge&logo=android">
-  </a>
-  &nbsp;
-  <a href="https://github.com/Yevaku/snake-screen-search/releases">Releases</a>
-</p>
-
 FOSS screen search, translation and text selection alternative to Circle to Search. Private, no telemetry, offline-first.
 
 > **Note**: This is a personal weekend project I made to have a Circle to Search alternative on phones without Google. I didn't intend to make it public but I want to share it in case it's useful to others. I want to clarify that all of this project was made with AI, or "vibe-coded", if you don't like it being like that that's fine, I'm in a gray area on this topic and plus this was only a private project before.
-
-## Screenshots & GIFs
-
-<!-- Add captures/GIFs here: launch, word selection & search, image selection & search, provider switching, results browsing -->
-
-![Launch and activation](.github/assets/gifs/launch.gif)
-![Word selection and search](.github/assets/gifs/word_search.gif)
-![Image selection and search](.github/assets/gifs/image_search.gif)
-![Provider switching and results](.github/assets/gifs/providers.gif)
 
 ## Features
 
