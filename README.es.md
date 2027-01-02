@@ -35,7 +35,7 @@ FOSS screen search, translation and text selection alternative to Circle to Sear
 - **Selección por toque**: resalte de palabra con asas estilo Android. Toolbar: Copiar · Buscar · Traducir.
 - **Lazo libre**: forma cerrada → recorte redimensionable (Copiar texto · Buscar imagen · Compartir). Línea abierta → selecciona palabras bajo el trazo.
 - **Traducción local**: cápsula `origen → destino`, bloques por párrafo, diccionario offline ES↔EN en `assets/dict`. Sin red.
-- **Búsqueda**: Texto (Google, DuckDuckGo, Wikipedia, Bing, Yandex, Brave, Mojeek) e Imágenes (Google/Lens, DuckDuckGo, Bing, Yandex inversa, Openverse, Wikimedia). Selector de proveedores auto-cambia para imágenes. Resultados en pestañas Todo/Imágenes. Recortes buscables sin texto. Compartir PNG vía selector del sistema.
+- **Búsqueda**: Texto (Google, DuckDuckGo, Wikipedia, Bing, Yandex, Brave, Mojeek) e Imágenes (Google/Lens, DuckDuckGo, Bing, Yandex inversa, Openverse, Wikimedia). El proveedor seleccionado es el único que se contacta. Resultados en pestañas Todo/Imágenes. Los recortes se pueden buscar con Google/Yandex (subida de imagen); los demás proveedores requieren texto. Compartir PNG vía selector del sistema.
 - **Historial local con miniaturas**: miniaturas JPEG en `filesDir/history`, deduplicación por hash, limpieza al borrar.
 - **Ajustes**: tarjetas por categoría (Activación, Búsqueda, Idiomas, Apariencia, Historial, Acerca de). Idioma de la app: catálogo de 249 idiomas.
 - **Privacidad**: sin telemetría. Red solo al pulsar Buscar/Buscar imagen.
@@ -68,6 +68,16 @@ Tesseract4Android necesita JitPack la primera vez. Usa `--offline` después.
 
 > Nota: algunas apps del sistema ocultan overlays de terceros; úsalo sobre launcher, navegador, lectores, etc.
 
+## Privacidad
+
+- La búsqueda en línea envía tu consulta y la URL del proveedor seleccionado a ese proveedor únicamente. La app no contacta automáticamente a Google, Bing, Yandex ni ningún otro motor cuando elegiste uno.
+- Google web se carga en un WebView interno headless para que ejecute su JavaScript; solo se contacta a Google. Las redirecciones de los resultados se resuelven con una petición a Google; el sitio de destino solo se contacta cuando pulsas Abrir.
+- Sin telemetría, analítica, cuentas ni informes de errores.
+- OCR (Tesseract) y traducción (diccionario offline ES↔EN) se ejecutan localmente; sin red.
+- Las miniaturas se descargan de la URL que devuelve el proveedor seleccionado (CDN del proveedor o host del resultado) al abrir la pestaña Imágenes.
+- Historial y miniaturas permanecen en el dispositivo; están desactivados Android Auto Backup y la transferencia de dispositivos.
+- Proveedor predeterminado: DuckDuckGo (texto e imágenes). Cámbialo en Ajustes → Búsqueda.
+
 ## Arquitectura
 
 - **Kotlin + Jetpack Compose + Material 3 Expressive** (colores dinámicos, MaterialShapes, movimiento expresivo).
@@ -91,7 +101,9 @@ Tesseract4Android necesita JitPack la primera vez. Usa `--offline` después.
 
 - Traducción local ES↔EN; no es un modelo neuronal.
 - OCR cubre 7 idiomas; se pueden añadir más en `assets/tessdata`.
-- Búsqueda de imágenes usa texto OCR como consulta; si no hay, búsqueda inversa por recorte.
+- Búsqueda de imágenes usa texto OCR como consulta; Google/Yandex también pueden buscar inversamente un recorte con subida de imagen; los demás proveedores requieren texto.
+- Google puede devolver menos resultados por captcha/verificación o bloqueo; la app mostrará un mensaje y ofrecerá abrir el proveedor en el navegador. Google web se renderiza en un WebView interno para que ejecute su JavaScript; Google Imágenes puede necesitar desplazamiento/interacción para cargar imágenes diferidas.
+- Yandex y Mojeek pueden no devolver resultados por una página de verificación/captcha o por bloqueo de peticiones automatizadas; la app mostrará un mensaje específico.
 - Android < 14 usa `takeScreenshot` de pantalla completa; Android 14+ captura ventana en primer plano.
 - Android < 11: sin captura de pantalla vía Accesibilidad.
 - Apps que ocultan overlays de terceros no muestran la cápsula.

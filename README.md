@@ -37,7 +37,7 @@ FOSS screen search, translation and text selection alternative to Circle to Sear
 - **Tap selection**: word highlight with Android-style handles. Toolbar: Copy · Search · Translate.
 - **Free lasso**: closed shape → resizable crop (Copy text · Search image · Share). Open line → select words under stroke.
 - **Local translation**: `source → target` capsule, paragraph blocks, offline ES↔EN dictionary in `assets/dict`. No network.
-- **Search**: Text (Google, DuckDuckGo, Wikipedia, Bing, Yandex, Brave, Mojeek) and Images (Google/Lens, DuckDuckGo, Bing, Yandex reverse, Openverse, Wikimedia). Provider selector auto-switches for images. Results in All/Images tabs. Crops searchable without text. PNG sharing via system picker.
+- **Search**: Text (Google, DuckDuckGo, Wikipedia, Bing, Yandex, Brave, Mojeek) and Images (Google/Lens, DuckDuckGo, Bing, Yandex reverse, Openverse, Wikimedia). The selected provider is the only one contacted. Results in All/Images tabs. Crops are searchable with Google/Yandex (image upload); other providers need a text query. PNG sharing via system picker.
 - **Local history with thumbnails**: JPEG thumbnails in `filesDir/history`, hash dedup, cleanup on delete.
 - **Settings**: category cards (Activation, Search, Languages, Appearance, History, About). App language: 249-language catalog.
 - **Privacy**: no telemetry. Network only on explicit Search/Search image.
@@ -70,6 +70,16 @@ Tesseract4Android needs JitPack on first build. Use `--offline` after.
 
 > Note: some system apps hide third-party overlays; use over launcher, browser, readers, etc.
 
+## Privacy
+
+- Online search sends your query and the selected provider's URL to that provider only. The app does not automatically contact Google, Bing, Yandex or any other engine when you chose one.
+- Google web is rendered in an internal headless WebView so its JavaScript runs; only Google is contacted. Google result redirects are resolved with a Google request; the target site is contacted only when you tap Open.
+- No telemetry, analytics, accounts or crash reporting.
+- OCR (Tesseract) and translation (offline ES↔EN dictionary) run locally; no network.
+- Image thumbnails are downloaded from the URL returned by the selected provider (provider CDN or result host) when you open the Images tab.
+- History and thumbnails stay on the device; Android Auto Backup and device transfer are disabled.
+- Default provider: DuckDuckGo (text and images). Change it in Settings → Search.
+
 ## Architecture
 
 - **Kotlin + Jetpack Compose + Material 3 Expressive** (dynamic colors, MaterialShapes, expressive motion).
@@ -93,7 +103,9 @@ Tesseract4Android needs JitPack on first build. Use `--offline` after.
 
 - Translation is local ES↔EN only; not a neural model.
 - OCR covers 7 languages; more can be added in `assets/tessdata`.
-- Image search uses OCR text as query; if none, reverse search by crop.
+- Image search uses OCR text as query; Google/Yandex can also reverse-search a crop with image upload, other providers need a text query.
+- Google web/images may return fewer results because Google shows a verification/captcha page or blocks automated requests; the app shows a provider-specific message and offers an "Open" button. Google web itself is rendered in an internal WebView so its JavaScript runs; Google Images may need scrolling/interaction to load lazy images.
+- Yandex and Mojeek may return no results because they show a verification/captcha page or block automated requests; the app shows a provider-specific message.
 - Android < 14 uses full-screen `takeScreenshot`; Android 14+ captures foreground window.
 - Android < 11: no accessibility screen capture.
 - Apps hiding third-party overlays won't show the capsule.
