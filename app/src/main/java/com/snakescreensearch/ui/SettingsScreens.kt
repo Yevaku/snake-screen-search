@@ -1519,7 +1519,7 @@ private fun AboutDetail(
                     fontWeight = FontWeight.Bold,
                 )
                 Text(
-                    text = "Versión 0.1.1 · Software libre (MIT)",
+                    text = "Versión 0.1.2 · Software libre (MIT)",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
