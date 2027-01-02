@@ -1,9 +1,16 @@
 package com.snakescreensearch.search
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.util.LruCache
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.Dispatchers
@@ -15,6 +22,10 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.CountDownLatch
 
 /** Resultado de búsqueda de texto (título, extracto y URL para abrir en el navegador). */
 data class SearchResultItem(
@@ -67,21 +78,13 @@ object SearchClient {
         if (crop != null && provider == ImageProvider.GOOGLE) {
             val reverse = runCatching { searchGoogleByImage(crop) }.getOrNull().orEmpty()
             if (reverse.isNotEmpty()) return@withContext reverse
-            // Google Lens suele responder con una página que exige JS; se usa la
-            // búsqueda inversa de Yandex como respaldo para que buscar el recorte
-            // funcione sin escribir texto.
-            val yandexReverse = runCatching { searchYandexByImage(crop) }.getOrNull().orEmpty()
-            if (yandexReverse.isNotEmpty()) return@withContext yandexReverse
+            // Sin resultados de Google: no usar Yandex ni ningún otro proveedor.
+            return@withContext emptyList()
         }
         if (crop != null && provider == ImageProvider.YANDEX) {
             val reverse = runCatching { searchYandexByImage(crop) }.getOrNull().orEmpty()
             if (reverse.isNotEmpty()) return@withContext reverse
-        }
-        // Cualquier proveedor sin subida de imagen puede buscar el recorte sin texto
-        // mediante la búsqueda inversa de Yandex.
-        if (crop != null && query.isBlank() && provider != ImageProvider.GOOGLE) {
-            val reverse = runCatching { searchYandexByImage(crop) }.getOrNull().orEmpty()
-            if (reverse.isNotEmpty()) return@withContext reverse
+            return@withContext emptyList()
         }
         if (query.isBlank()) return@withContext emptyList()
         when (provider) {
@@ -138,40 +141,455 @@ object SearchClient {
     }
 
     private fun searchGoogle(query: String): List<SearchResultItem> {
-        val direct = runCatching { searchGoogleWebHtml(query) }.getOrNull().orEmpty()
-        if (direct.isNotEmpty()) return direct
+        val web = runCatching { searchGoogleWebWebview(query) }.getOrNull().orEmpty()
+        if (web.isNotEmpty()) return web
         val news = runCatching { searchGoogleNewsRss(query) }.getOrNull().orEmpty()
         if (news.isNotEmpty()) return news
         val books = runCatching { searchGoogleBooks(query) }.getOrNull().orEmpty()
         if (books.isNotEmpty()) return books
-        // Último respaldo si todos los endpoints de Google están bloqueados por red.
-        return runCatching { searchBing(query) }.getOrNull().orEmpty()
+        // Sin resultados de Google: no contactar a ningún otro proveedor.
+        return emptyList()
     }
 
-    private fun searchGoogleWebHtml(query: String): List<SearchResultItem> {
+    private fun searchGoogleWebWebview(query: String): List<SearchResultItem> {
         val lang = Locale.getDefault().language
-        val html = fetchText(
-            "https://www.google.com/search?q=${Uri.encode(query)}&num=10&hl=$lang&gbv=1",
-            referer = "https://www.google.com/",
-        )
-        val out = ArrayList<SearchResultItem>()
-        val seen = HashSet<String>()
-        val linkRegex = Regex(
-            "<a[^>]+href=\"(/url\\?q=|https?://)([^\"&]+)[^\"]*\"[^>]*>(.*?)</a>",
-            setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
-        )
-        for (match in linkRegex.findAll(html)) {
-            val rawUrl = match.groupValues[2].let { decodeHtmlEntities(it) }
-            val url = if (match.groupValues[1] == "/url?q=") {
-                runCatching { Uri.decode(rawUrl) }.getOrDefault(rawUrl)
-            } else "https://$rawUrl"
-            if (url.contains("google.com") || !url.startsWith("http")) continue
-            val title = stripHtml(match.groupValues[3])
-            if (title.length < 6 || !seen.add(url)) continue
-            out.add(SearchResultItem(title.take(120), "", url))
-            if (out.size >= 8) break
+        val hl = if (lang == "es") "es" else "en"
+        val gl = if (lang == "es") "ES" else "US"
+        val url = "https://www.google.com/search?q=${Uri.encode(query)}&num=10&hl=$hl&gl=$gl&udm=14"
+        val raw = googleWebLoad(url, GOOGLE_WEB_EXTRACT_JS) ?: return emptyList()
+        return parseGoogleWebResults(raw)
+    }
+
+    // ----------------------------------------------------------- Google con WebView
+
+    // Google exige JavaScript para su página web. Este WebView headless se ejecuta
+    // en un hilo propio y solo se usa cuando el usuario elige Google: nunca
+    // contacta a otros proveedores.
+    private val googleWebThread = Thread({
+        Looper.prepare()
+        val handler = Handler(Looper.myLooper()!!)
+        val webView = WebView(appContext)
+        val settings = webView.settings
+        settings.javaScriptEnabled = true
+        settings.domStorageEnabled = true
+        settings.loadsImagesAutomatically = true
+        settings.javaScriptCanOpenWindowsAutomatically = false
+        settings.userAgentString = USER_AGENT
+        webView.setWebViewClient(object : WebViewClient() {
+            override fun onPageFinished(view: WebView?, url: String?) {
+                googleWebPageLatch.get()?.countDown()
+            }
+
+            override fun onReceivedError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                error: WebResourceError?,
+            ) {
+                googleWebPageLatch.get()?.countDown()
+            }
+        })
+        googleWebView = webView
+        googleWebHandler = handler
+        googleWebReady.countDown()
+        webView.loadUrl("about:blank")
+        Looper.loop()
+    }, "snake-google-webview").apply { isDaemon = true }
+
+    private val googleWebReady = CountDownLatch(1)
+    private val googleWebCalls = Executors.newSingleThreadExecutor { r -> Thread(r, "snake-google-web-call") }
+    @Volatile private var googleWebView: WebView? = null
+    @Volatile private var googleWebHandler: Handler? = null
+    private val googleWebPageLatch = AtomicReference<CountDownLatch?>()
+    private val googleWebEvalLatch = AtomicReference<CountDownLatch?>()
+    private val googleWebEvalResult = AtomicReference<String?>()
+    private lateinit var appContext: Context
+    private var webViewStarted = false
+
+    fun init(context: Context) {
+        appContext = context.applicationContext
+        startWebView()
+    }
+
+    @Synchronized
+    private fun startWebView() {
+        if (webViewStarted) return
+        webViewStarted = true
+        googleWebThread.start()
+    }
+
+    private fun googleWebLoadScrolled(url: String, script: String, rounds: Int = 4): String? {
+        if (!::appContext.isInitialized) return null
+        startWebView()
+        if (!googleWebReady.await(5, TimeUnit.SECONDS)) return null
+        val future = googleWebCalls.submit<String?> {
+            val pageLatch = CountDownLatch(1)
+            googleWebPageLatch.set(pageLatch)
+            val handler = googleWebHandler ?: return@submit null
+            handler.post {
+                try {
+                    googleWebView?.loadUrl(url)
+                } catch (_: Throwable) {
+                    pageLatch.countDown()
+                }
+            }
+            if (!pageLatch.await(25, TimeUnit.SECONDS)) return@submit null
+            Thread.sleep(1500)
+            repeat(rounds) {
+                val scrollLatch = CountDownLatch(1)
+                googleWebEvalLatch.set(scrollLatch)
+                handler.post {
+                    try {
+                        googleWebView?.evaluateJavascript(SCROLL_IMAGES_JS) { scrollLatch.countDown() }
+                    } catch (_: Throwable) {
+                        scrollLatch.countDown()
+                    }
+                }
+                if (!scrollLatch.await(10, TimeUnit.SECONDS)) return@submit null
+                Thread.sleep(1200)
+            }
+            var raw: String? = null
+            repeat(3) { attempt ->
+                val evalLatch = CountDownLatch(1)
+                googleWebEvalLatch.set(evalLatch)
+                handler.post {
+                    try {
+                        googleWebView?.evaluateJavascript(script) { value ->
+                            googleWebEvalResult.set(value)
+                            evalLatch.countDown()
+                        }
+                    } catch (_: Throwable) {
+                        evalLatch.countDown()
+                    }
+                }
+                if (!evalLatch.await(15, TimeUnit.SECONDS)) return@submit null
+                raw = googleWebEvalResult.get()
+                val hasResults = runCatching { JSONArray(raw).length() > 0 }.getOrDefault(false)
+                if (hasResults) return@submit raw
+                Thread.sleep(1500)
+            }
+            raw
         }
-        return out
+        return try {
+            future.get(60, TimeUnit.SECONDS)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun googleWebLoad(url: String, script: String): String? {
+        if (!::appContext.isInitialized) return null
+        startWebView()
+        if (!googleWebReady.await(5, TimeUnit.SECONDS)) return null
+        val future = googleWebCalls.submit<String?> {
+            val pageLatch = CountDownLatch(1)
+            val evalLatch = CountDownLatch(1)
+            googleWebPageLatch.set(pageLatch)
+            googleWebEvalLatch.set(evalLatch)
+            googleWebEvalResult.set(null)
+            val handler = googleWebHandler ?: return@submit null
+            handler.post {
+                try {
+                    googleWebView?.loadUrl(url)
+                } catch (_: Throwable) {
+                    pageLatch.countDown()
+                }
+            }
+            if (!pageLatch.await(25, TimeUnit.SECONDS)) return@submit null
+            Thread.sleep(2000)
+            var raw: String? = null
+            repeat(3) { attempt ->
+                val evalLatch = CountDownLatch(1)
+                googleWebEvalLatch.set(evalLatch)
+                handler.post {
+                    try {
+                        googleWebView?.evaluateJavascript(script) { value ->
+                            googleWebEvalResult.set(value)
+                            evalLatch.countDown()
+                        }
+                    } catch (_: Throwable) {
+                        evalLatch.countDown()
+                    }
+                }
+                if (!evalLatch.await(15, TimeUnit.SECONDS)) return@submit null
+                raw = googleWebEvalResult.get()
+                val hasResults = runCatching { JSONArray(raw).length() > 0 }.getOrDefault(false)
+                if (hasResults) return@submit raw
+                Thread.sleep(2000)
+            }
+            raw
+        }
+        return try {
+            future.get(45, TimeUnit.SECONDS)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun parseGoogleWebResults(raw: String?): List<SearchResultItem> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            val out = ArrayList<SearchResultItem>()
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                val title = item.optString("title").trim()
+                val snippet = item.optString("snippet").trim()
+                val goto = item.optString("goto").trim()
+                val ping = item.optString("ping").trim()
+                val fallback = item.optString("fallback").trim()
+                val url = resolveGoogleRedirect(goto)
+                    ?: resolveGoogleRedirect(ping)
+                    ?: fallback
+                if (!url.startsWith("http")) continue
+                out.add(SearchResultItem(title.take(120), snippet.take(300), url))
+                if (out.size >= 8) break
+                Thread.sleep(120)
+            }
+            out
+        }.getOrNull().orEmpty()
+    }
+
+    private fun resolveGoogleRedirect(goto: String): String? {
+        if (goto.isBlank()) return null
+        val target = runCatching {
+            if (goto.startsWith("http://") || goto.startsWith("https://")) goto
+            else "https://www.google.com$goto"
+        }.getOrNull() ?: return null
+        repeat(2) { attempt ->
+            val resolved = resolveGoogleRedirectOnce(target)
+            if (resolved != null) return resolved
+            if (attempt == 0) Thread.sleep(700)
+        }
+        return null
+    }
+
+    private fun resolveGoogleRedirectOnce(target: String): String? {
+        return runCatching {
+            val conn = URL(target).openConnection() as HttpURLConnection
+            try {
+                conn.instanceFollowRedirects = false
+                conn.requestMethod = "GET"
+                conn.connectTimeout = 8000
+                conn.readTimeout = 8000
+                conn.setRequestProperty("User-Agent", USER_AGENT)
+                conn.setRequestProperty(
+                    "Accept-Language",
+                    if (Locale.getDefault().language == "es") "es-ES,es;q=0.9" else "en-US,en;q=0.9",
+                )
+                val code = conn.responseCode
+                val location = conn.getHeaderField("Location")
+                when {
+                    code in 300..399 && !location.isNullOrBlank() ->
+                        if (location.startsWith("http")) location else java.net.URI.create(target).resolve(location).toString()
+                    else -> null
+                }
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrNull()
+    }
+
+    private val GOOGLE_WEB_EXTRACT_JS = """
+        (function () {
+          var consent = document.querySelector('#L2AGLb');
+          if (consent) {
+            consent.click();
+            var end = Date.now() + 1200;
+            while (Date.now() < end) {}
+          }
+          var out = [];
+          var seen = {};
+          var boxes = document.querySelectorAll('div.MjjYud');
+          boxes.forEach(function (box) {
+            if (out.length >= 8) return;
+            var a = box.querySelector('a.UBFage');
+            if (!a) return;
+            var href = a.href || '';
+            if (!href || href.indexOf('google.com/goto') < 0) return;
+            var lines = (a.innerText || '').split('\n')
+              .map(function (s) { return s.trim(); })
+              .filter(function (s) { return s.length > 0; });
+            var urlIdx = -1;
+            for (var i = 0; i < lines.length; i++) {
+              if (lines[i].indexOf('http') === 0) { urlIdx = i; break; }
+            }
+            var title = '';
+            var snippet = '';
+            var fallback = '';
+            if (urlIdx >= 0) {
+              fallback = lines[urlIdx];
+              title = lines[urlIdx + 1] || '';
+              snippet = lines.slice(urlIdx + 2).join(' ').replace(/\s+/g, ' ').trim();
+            } else {
+              title = lines[0] || '';
+              snippet = lines.slice(1).join(' ').replace(/\s+/g, ' ').trim();
+            }
+            title = title.replace(/\s+/g, ' ').slice(0, 160);
+            snippet = snippet.slice(0, 300);
+            if (title.length < 3) return;
+            if (seen[href]) return;
+            seen[href] = true;
+            out.push({
+                title: title,
+                snippet: snippet,
+                goto: href,
+                ping: a.getAttribute('ping') || '',
+                fallback: fallback
+            });
+          });
+          return out;
+        })()
+    """.trimIndent()
+
+    private val GOOGLE_IMAGES_EXTRACT_JS = """
+    (function () {
+      var maxTiles = 32;
+      function isHttp(v) { return typeof v === 'string' && v.indexOf('http') === 0; }
+      function abs(v) { try { return new URL(v, location.href).href; } catch (e) { return ''; } }
+      function unescapeUrls(v) {
+        return v.replace(/\u003d/gi, '=').replace(/\u0026/gi, '&')
+          .replace(/\u003a/gi, ':').replace(/\u002f/gi, '/');
+      }
+      function isGoogleHost(v) { return /\.(google|gstatic)\.com\//i.test(v) || v.indexOf('google.com/') === 0; }
+      function isImageUrl(v) { return /\.(jpe?g|png|webp|gif|svg)(\?|$)/i.test(v); }
+      function isThumbUrl(v) { return isHttp(v) && v.indexOf('google.com/logos') < 0; }
+      function isRealThumb(v) {
+        if (!isThumbUrl(v)) return false;
+        if (v === location.href) return false;
+        if (v.indexOf(location.href) === 0) return false;
+        var pageBase = location.href.split('#')[0];
+        if (v === pageBase || v.indexOf(pageBase) === 0) return false;
+        if (v.indexOf('google.com/search') === 0 && !isImageUrl(v)) return false;
+        return true;
+      }
+      function thumbOf(img) {
+        var attrs = [
+          img.getAttribute('data-jslayout-progressive-load'),
+          img.getAttribute('data-src'),
+          img.getAttribute('data-lazy-src'),
+          img.currentSrc || img.src
+        ];
+        for (var i = 0; i < attrs.length; i++) {
+          var v = abs(attrs[i] || '');
+          if (isRealThumb(v)) return v;
+        }
+        var sets = [img.getAttribute('srcset'), img.getAttribute('data-srcset')];
+        for (var j = 0; j < sets.length; j++) {
+          var set = sets[j];
+          if (!set) continue;
+          var first = set.split(',')[0].trim().split(' ')[0];
+          var a = abs(first);
+          if (isRealThumb(a)) return a;
+        }
+        return '';
+      }
+      function inTile(img) {
+        return !!img.closest('div.DeNS1c, div.RmwKgd, div.bFtXbb, div[jsname="G3m5s"]');
+      }
+      var fullUrls = [];
+      var scripts = Array.prototype.slice.call(document.scripts);
+      var urlRe = /https?:\/\/[^"'`\s<>\\]{5,600}?\.(?:jpe?g|png|webp|gif|svg)(?:\?[^"'`\s<>]*)?/gi;
+      scripts.forEach(function (sc) {
+        var t = sc.textContent || '';
+        urlRe.lastIndex = 0;
+        var m;
+        while ((m = urlRe.exec(t)) && fullUrls.length < 100) {
+          var v = unescapeUrls(m[0]);
+          if (!isHttp(v) || isGoogleHost(v) || !isImageUrl(v)) continue;
+          if (fullUrls.indexOf(v) < 0) fullUrls.push(v);
+        }
+      });
+      var tiles = [];
+      var seenThumb = {};
+      Array.prototype.slice.call(document.images).forEach(function (img) {
+        if (tiles.length >= maxTiles) return;
+        if (!inTile(img)) return;
+        var alt = (img.alt || '').trim();
+        if (alt.length < 4) return;
+        if (img.naturalWidth === 0) return;
+        var thumb = thumbOf(img);
+        if (!thumb || seenThumb[thumb]) return;
+        seenThumb[thumb] = true;
+        var link = img.closest ? img.closest('a') : null;
+        var page = link && link.href ? link.href : '';
+        if (!page || page.indexOf('google.com/search') === 0) page = location.href;
+        tiles.push({title: alt.slice(0, 160), thumb: thumb, page: page});
+      });
+      var anchors = Array.prototype.slice.call(document.querySelectorAll(
+        'a[href*="imgurl"],a[href*="imgrefurl"],a[href*="/imgres"]'
+      ));
+      anchors.forEach(function (a) {
+        if (tiles.length >= maxTiles) return;
+        var u;
+        try { u = new URL(a.href, location.href); } catch (e) { return; }
+        var full = u.searchParams.get('imgurl') || '';
+        var page = u.searchParams.get('imgrefurl') || '';
+        if (!isHttp(full) || !isImageUrl(full)) return;
+        var img = a.querySelector('img');
+        var thumb = img ? thumbOf(img) : '';
+        if (!thumb) thumb = full;
+        if (seenThumb[thumb]) return;
+        seenThumb[thumb] = true;
+        tiles.push({
+          title: ((img && img.alt ? img.alt : '') || page || 'Imagen').slice(0, 160),
+          thumb: thumb,
+          page: page || location.href
+        });
+      });
+      if (fullUrls.length > tiles.length) fullUrls = fullUrls.slice(0, tiles.length);
+      var out = [];
+      var useFull = fullUrls.length >= 2 && tiles.length >= 2 &&
+        fullUrls.length >= tiles.length - 2;
+      if (useFull) {
+        for (var i = 0; i < tiles.length; i++) {
+          out.push({
+            title: tiles[i].title,
+            thumb: tiles[i].thumb,
+            image: i < fullUrls.length ? fullUrls[i] : tiles[i].thumb,
+            page: tiles[i].page,
+            source: 'Google'
+          });
+        }
+      } else {
+        for (var j = 0; j < tiles.length; j++) {
+          out.push({
+            title: tiles[j].title,
+            thumb: tiles[j].thumb,
+            image: tiles[j].thumb,
+            page: tiles[j].page,
+            source: 'Google'
+          });
+        }
+      }
+      return out.slice(0, 24);
+    })()
+""".trimIndent()
+
+    private fun parseGoogleImageResults(raw: String?, query: String): List<ImageResultItem> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            val out = ArrayList<ImageResultItem>()
+            val seen = HashSet<String>()
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                val thumb = item.optString("thumb").trim()
+                if (!thumb.startsWith("http") || !seen.add(thumb)) continue
+                val image = item.optString("image").trim().ifBlank { thumb }
+                val page = item.optString("page").trim()
+                out.add(
+                    ImageResultItem(
+                        title = item.optString("title").trim().ifBlank { query },
+                        thumbnailUrl = thumb,
+                        imageUrl = image,
+                        pageUrl = page.ifBlank { "https://www.google.com/search?tbm=isch&q=${Uri.encode(query)}" },
+                        source = "Google",
+                    )
+                )
+                if (out.size >= 24) break
+            }
+            out
+        }.getOrNull().orEmpty()
     }
 
     private fun searchGoogleBooks(query: String): List<SearchResultItem> {
@@ -257,31 +675,47 @@ object SearchClient {
     }
 
     private fun searchBing(query: String): List<SearchResultItem> {
-        val html = fetchText("https://www.bing.com/search?q=${Uri.encode(query)}")
+        val html = runCatching {
+            fetchText("https://www.bing.com/search?q=${Uri.encode(query)}")
+        }.getOrNull() ?: return emptyList()
+        return parseBingHtml(html)
+    }
+
+    private fun parseBingHtml(html: String): List<SearchResultItem> {
         val blockRegex = Regex(
             "<li class=\"b_algo\"[^>]*>(.*?)</li>",
             setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
         )
         val linkRegex = Regex(
-            "<h2[^>]*>\\s*<a[^>]+href=\"([^\"]+)\"[^>]*>(.*?)</a>",
+            "<a[^>]+href=\"([^\"]+)\"[^>]*>(.*?)</a>",
             setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
         )
-        val snippetRegex = Regex(
-            "<p[^>]*>(.*?)</p>",
-            setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
-        )
+        val headingRegex = Regex("<h2[^>]*>(.*?)</h2>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+        val snippetRegex = Regex("<p[^>]*>(.*?)</p>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
         val out = ArrayList<SearchResultItem>()
+        val seen = HashSet<String>()
         for (block in blockRegex.findAll(html)) {
             val body = block.groupValues[1]
-            val link = linkRegex.find(body) ?: continue
-            val url = decodeHtmlEntities(link.groupValues[1]).trim()
-            val title = stripHtml(link.groupValues[2])
-            if (!url.startsWith("http") || title.isEmpty()) continue
-            val snippet = stripHtml(snippetRegex.find(body)?.groupValues?.getOrNull(1).orEmpty())
+            val heading = headingRegex.find(body)?.groupValues?.getOrNull(1)?.let(::stripHtml).orEmpty()
+            val linkMatch = linkRegex.findAll(body).firstOrNull { candidate ->
+                val candidateUrl = decodeHtmlEntities(candidate.groupValues[1]).trim()
+                candidateUrl.startsWith("http") &&
+                    !candidateUrl.contains("bing.com") &&
+                    !candidateUrl.contains("microsoft.com") &&
+                    !candidateUrl.contains("bing.net")
+            } ?: continue
+            val url = decodeHtmlEntities(linkMatch.groupValues[1]).trim()
+            val title = if (heading.isNotEmpty()) heading.take(120) else stripHtml(linkMatch.groupValues[2]).take(120)
+            if (title.isEmpty()) continue
+            val snippet = snippetRegex.findAll(body)
+                .map { stripHtml(it.groupValues[1]) }
+                .firstOrNull { it.length >= 20 }
+                .orEmpty()
+            if (!seen.add(url)) continue
             out.add(SearchResultItem(title, snippet, url))
             if (out.size >= 8) break
         }
-        return out.distinctBy { it.url }
+        return out
     }
 
     private fun searchBrave(query: String): List<SearchResultItem> {
@@ -480,20 +914,30 @@ object SearchClient {
     }
 
     private fun searchGoogleImages(query: String): List<ImageResultItem> {
-        val html = runCatching {
-            fetchText(
-                "https://www.google.com/search?tbm=isch&q=${Uri.encode(query)}&hl=${Locale.getDefault().language}",
-                referer = "https://www.google.com/",
-            )
-        }.getOrNull()
-        val parsed = if (html != null) parseGoogleImageHtml(html, query) else emptyList()
+        val lang = Locale.getDefault().language
+        val hl = if (lang == "es") "es" else "en"
+        val gl = if (lang == "es") "ES" else "US"
+        val url = "https://www.google.com/search?tbm=isch&q=${Uri.encode(query)}&hl=$hl&gl=$gl"
+        val raw = googleWebLoadScrolled(url, GOOGLE_IMAGES_EXTRACT_JS, 5)
+        val parsed = raw?.let { parseGoogleImageResults(it, query) }.orEmpty()
         if (parsed.isNotEmpty()) return parsed
-        // Google suele devolver una página con JavaScript obligatorio ("enablejs").
-        // Se usa Bing Images como respaldo cuando su HTML/JSON no es utilizable.
-        val bing = runCatching { searchBingImages(query) }.getOrNull().orEmpty()
-        if (bing.isNotEmpty()) return bing
-        return runCatching { searchYandexImages(query) }.getOrNull().orEmpty()
+        val html = runCatching { fetchText(url, referer = "https://www.google.com/") }.getOrNull()
+        return if (html != null) parseGoogleImageHtml(html, query) else emptyList()
     }
+
+    private val SCROLL_IMAGES_JS = """
+        (function () {
+          window.scrollTo(0, document.body.scrollHeight);
+          var els = document.querySelectorAll('div, section, li, ul');
+          for (var i = 0; i < els.length; i++) {
+            var e = els[i];
+            if (e.scrollHeight > e.clientHeight + 500 && e.clientHeight > 400) {
+              try { e.scrollTop = e.scrollHeight; } catch (err) {}
+            }
+          }
+          return 'ok';
+        })()
+    """.trimIndent()
 
     private fun parseGoogleImageHtml(html: String, query: String): List<ImageResultItem> {
         val out = ArrayList<ImageResultItem>()

@@ -252,7 +252,18 @@ fun SnapshotOverlay(
                 request.copy(query = clean)
             }
             is SearchRequest.Image -> {
-                if (clean.isEmpty() && (request.crop == null || !request.provider.supportsImageUpload)) return
+                if (clean.isEmpty() && request.crop == null) {
+                    Toast.makeText(context, "Type or draw an area", Toast.LENGTH_SHORT).show()
+                    return
+                }
+                if (clean.isEmpty() && !request.provider.supportsImageUpload) {
+                    Toast.makeText(
+                        context,
+                        "This provider does not support image search with crop. Use Google or Yandex.",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                    return
+                }
                 request.copy(query = clean)
             }
         }
@@ -861,15 +872,14 @@ fun SnapshotOverlay(
                                 }
                             }
                             ToolbarButton(Icons.Rounded.ImageSearch, "Buscar imagen") {
-                                var provider = snapshot.imageProvider
-                                var q = imageSelection.ocrText.trim().ifBlank { query.trim() }
+                                val provider = snapshot.imageProvider
+                                val q = imageSelection.ocrText.trim().ifBlank { query.trim() }
                                 if (q.isEmpty() && !provider.supportsImageUpload) {
-                                    provider = ImageProvider.YANDEX
-                                    snapshot.imageProvider = provider
-                                    onImageProviderChange(provider)
-                                }
-                                if (q.isEmpty() && !provider.supportsImageUpload) {
-                                    Toast.makeText(context, "Escribe una búsqueda o dibuja sobre una imagen", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(
+                                        context,
+                                        "This provider does not support image search. Use Google or Yandex.",
+                                        Toast.LENGTH_LONG,
+                                    ).show()
                                 } else {
                                     query = q
                                     focusManager.clearFocus()
@@ -1003,14 +1013,15 @@ fun SnapshotOverlay(
                                 if (searchMode == SearchMode.IMAGE) {
                                     val crop = snapshot.imageSelection?.let { snapshot.cropImageSelection() }
                                     if (q.isEmpty() && crop == null) {
-                                        Toast.makeText(context, "Escribe o dibuja una zona", Toast.LENGTH_SHORT).show()
+                                        Toast.makeText(context, "Type or draw an area", Toast.LENGTH_SHORT).show()
+                                    } else if (q.isEmpty() && crop != null && !snapshot.imageProvider.supportsImageUpload) {
+                                        Toast.makeText(
+                                            context,
+                                            "This provider does not support image search with crop. Use Google or Yandex.",
+                                            Toast.LENGTH_LONG,
+                                        ).show()
                                     } else {
-                                        var provider = snapshot.imageProvider
-                                        if (q.isEmpty() && crop != null && !provider.supportsImageUpload) {
-                                            provider = ImageProvider.YANDEX
-                                            onImageProviderChange(provider)
-                                            snapshot.imageProvider = provider
-                                        }
+                                        val provider = snapshot.imageProvider
                                         query = q
                                         focusManager.clearFocus()
                                         startSearch(SearchRequest.Image(q, provider, crop))
@@ -1070,6 +1081,10 @@ fun SnapshotOverlay(
                                 is SearchRequest.Text -> onOpenTextSearch(req.query, req.provider)
                                 is SearchRequest.Image -> onOpenImageSearch(req.query.ifBlank { "imagen" }, req.provider)
                             }
+                        },
+                        imageProvider = snapshot.imageProvider,
+                        onOpenImageInBrowser = {
+                            onOpenImageSearch(currentResults.request.query.ifBlank { "imagen" }, snapshot.imageProvider)
                         },
                     )
                 }
@@ -1842,10 +1857,18 @@ private fun SearchResultsPanel(
     onClose: () -> Unit,
     onOpenUrl: (String) -> Unit,
     onOpenInBrowser: () -> Unit,
+    imageProvider: ImageProvider,
+    onOpenImageInBrowser: () -> Unit,
 ) {
-    val providerLabel = when (val req = state.request) {
+    val requestProviderLabel = when (val req = state.request) {
         is SearchRequest.Text -> req.provider.label
         is SearchRequest.Image -> req.provider.label
+    }
+    val activeProviderLabel = if (selectedTab == ResultTab.IMAGES) imageProvider.label else requestProviderLabel
+    val isGoogleText = state.request is SearchRequest.Text && (state.request as SearchRequest.Text).provider == SearchProvider.GOOGLE
+    val googleNotice = isGoogleText && state.textResults.isNotEmpty() && state.textResults.all {
+        it.url.contains("news.google.com", ignoreCase = true) ||
+            it.url.contains("books.google.com", ignoreCase = true)
     }
     val query = state.request.query
     Surface(
@@ -1869,10 +1892,17 @@ private fun SearchResultsPanel(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = providerLabel,
+                        text = activeProviderLabel,
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary,
                     )
+                    if (googleNotice) {
+                        Text(
+                            text = "Results are from Google News/Books. Use Open to open Google web in the browser.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
                 IconButton(onClick = onClose, modifier = Modifier.size(36.dp)) {
                     Icon(Icons.Rounded.Close, contentDescription = "Cerrar resultados", modifier = Modifier.size(20.dp))
@@ -1951,8 +1981,13 @@ private fun SearchResultsPanel(
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        Button(onClick = onOpenInBrowser, modifier = Modifier.fillMaxWidth()) {
-                            Text(LocalAppStrings.current.translate("Abrir") + " · $providerLabel")
+                        Button(
+                            onClick = {
+                                if (selectedTab == ResultTab.IMAGES) onOpenImageInBrowser() else onOpenInBrowser()
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(LocalAppStrings.current.translate("Abrir") + " · $activeProviderLabel")
                         }
                     }
 
@@ -1976,14 +2011,27 @@ private fun SearchResultsPanel(
                                 (!state.imagesLoaded || state.imageResults.isEmpty()))
                         ) {
                             Text(
-                                text = "Sin resultados",
+                                text = when (activeProviderLabel) {
+                                    "Google" ->
+                                        "Google returned no results; it may be a verification/captcha page or a block. Use Open to open Google in the browser or try another provider."
+                                    "Yandex" ->
+                                        "Yandex returned no results; it may be a verification/captcha page. Try another provider."
+                                    "Mojeek" ->
+                                        "Mojeek returned no results; it may block automated requests. Try another provider."
+                                    else -> "No results. Try another provider."
+                                },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(vertical = 12.dp),
                             )
                         }
-                        TextButton(onClick = onOpenInBrowser, modifier = Modifier.fillMaxWidth()) {
-                            Text(LocalAppStrings.current.translate("Abrir") + " · $providerLabel")
+                        TextButton(
+                            onClick = {
+                                if (selectedTab == ResultTab.IMAGES) onOpenImageInBrowser() else onOpenInBrowser()
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(LocalAppStrings.current.translate("Abrir") + " · $activeProviderLabel")
                         }
                     }
                 }

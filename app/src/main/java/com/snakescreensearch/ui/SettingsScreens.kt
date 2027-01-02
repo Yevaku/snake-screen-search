@@ -1145,6 +1145,12 @@ private fun SearchDetail(
         )
     }
 
+    Text(
+        text = "Online searches send your query to the selected provider. " +
+            "There is no telemetry or analytics. The default provider is DuckDuckGo.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
 }
 
 @Composable
@@ -1513,7 +1519,7 @@ private fun AboutDetail(
                     fontWeight = FontWeight.Bold,
                 )
                 Text(
-                    text = "Versión 0.1.0 · Software libre (MIT)",
+                    text = "Versión 0.1.1 · Software libre (MIT)",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1524,7 +1530,7 @@ private fun AboutDetail(
     SettingCard(
         icon = Icons.Rounded.Shield,
         title = "Privacidad",
-        subtitle = "Diseñado para funcionar sin conexión",
+        subtitle = "OCR y traducción sin conexión",
         polygon = MaterialShapes.Sunny,
         accentContainer = MaterialTheme.colorScheme.secondaryContainer,
         accentContent = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -1537,6 +1543,14 @@ private fun AboutDetail(
             FeatureChip(Icons.Rounded.DocumentScanner, "OCR local")
             FeatureChip(Icons.Rounded.CheckCircle, "Red solo al buscar")
         }
+        Text(
+            text = "Online searches send your query to the provider you select. " +
+                "Google uses an internal WebView to run its JavaScript; it only contacts Google. " +
+                "There is no telemetry or analytics. OCR and translation are local. " +
+                "When opening thumbnails, the app downloads the image returned by the provider.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 
     SettingCard(
