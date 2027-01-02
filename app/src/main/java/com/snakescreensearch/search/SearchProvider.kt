@@ -29,7 +29,7 @@ enum class SearchProvider(val label: String, val badge: String) {
 
     companion object {
         fun fromName(name: String?): SearchProvider =
-            runCatching { valueOf(name ?: "") }.getOrDefault(GOOGLE)
+            runCatching { valueOf(name ?: "") }.getOrDefault(DUCKDUCKGO)
     }
 }
 
@@ -62,6 +62,6 @@ enum class ImageProvider(
 
     companion object {
         fun fromName(name: String?): ImageProvider =
-            runCatching { valueOf(name ?: "") }.getOrDefault(GOOGLE)
+            runCatching { valueOf(name ?: "") }.getOrDefault(DUCKDUCKGO)
     }
 }
