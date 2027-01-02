@@ -1,6 +1,7 @@
 package com.snakescreensearch.translation
 
 import com.snakescreensearch.i18n.LANGUAGE_CATALOG
+import com.snakescreensearch.i18n.languageLabel
 import java.util.Locale
 
 /** Idioma original elegido por el usuario para traducir (o detección automática). */
@@ -13,10 +14,7 @@ data class TranslationSource(val code: String?, val label: String) {
         val entries: List<TranslationSource> = buildList {
             add(AUTO)
             LANGUAGE_CATALOG.forEach { item ->
-                val pretty = item.label.replaceFirstChar { ch ->
-                    if (ch.isLowerCase()) ch.titlecase(Locale.getDefault()) else ch.toString()
-                }
-                add(TranslationSource(item.code, pretty))
+                add(TranslationSource(item.code, languageLabel(item.code, Locale.getDefault())))
             }
         }.distinctBy { it.code }
 

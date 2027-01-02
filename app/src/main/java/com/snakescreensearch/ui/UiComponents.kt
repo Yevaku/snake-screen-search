@@ -3,6 +3,7 @@
 package com.snakescreensearch.ui
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -41,6 +42,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.colorResource
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -71,6 +75,27 @@ fun ShapeIconBadge(
             contentDescription = contentDescription,
             tint = contentColor,
             modifier = Modifier.size(iconSize),
+        )
+    }
+}
+
+/** Icono real de la app: fondo adaptable + primer plano vectorial del launcher. */
+@Composable
+fun AppIconBadge(
+    modifier: Modifier = Modifier,
+    size: Dp = 48.dp,
+) {
+    Box(
+        modifier = modifier
+            .size(size)
+            .background(colorResource(com.snakescreensearch.R.color.ic_launcher_background), RoundedCornerShape(size * 0.26f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Image(
+            painter = painterResource(com.snakescreensearch.R.drawable.ic_launcher_foreground),
+            contentDescription = null,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier.size(size),
         )
     }
 }
@@ -270,7 +295,7 @@ fun <T> ExpressiveChoiceGroup(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.MoreVert,
-                    contentDescription = "Más opciones",
+                    contentDescription = LocalAppStrings.current.translate("Más opciones"),
                 )
             }
         },

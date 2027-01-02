@@ -20,10 +20,14 @@ import android.os.IBinder
 import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
+import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.ComposeView
@@ -38,10 +42,12 @@ import com.snakescreensearch.R
 import com.snakescreensearch.accessibility.SssAccessibilityService
 import com.snakescreensearch.ocr.OcrEngine
 import com.snakescreensearch.overlay.ui.CapsuleBubble
+import com.snakescreensearch.overlay.ui.LoadingCapsule
 import com.snakescreensearch.overlay.ui.SnapshotOverlay
 import com.snakescreensearch.prefs.SssPreferences
 import com.snakescreensearch.search.ImageProvider
 import com.snakescreensearch.search.SearchProvider
+import com.snakescreensearch.ui.appStrings
 import com.snakescreensearch.translation.LocalTranslator
 import com.snakescreensearch.ui.theme.SssTheme
 import com.snakescreensearch.ui.LocalAppStrings
@@ -73,7 +79,8 @@ class OverlayService : Service() {
 
     private var capsuleView: ComposeView? = null
     private var capsuleParams: WindowManager.LayoutParams? = null
-    private var snapshotView: ComposeView? = null
+    private var snapshotView: FrameLayout? = null
+    private var loadingView: ComposeView? = null
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -104,6 +111,8 @@ class OverlayService : Service() {
 
     override fun onDestroy() {
         isRunning = false
+        snapshotActive = false
+        removeLoadingCapsule()
         removeSnapshotWindow()
         removeCapsuleWindow()
         if (::lifecycleOwner.isInitialized) lifecycleOwner.onDestroy()
@@ -135,11 +144,14 @@ class OverlayService : Service() {
             setViewTreeSavedStateRegistryOwner(lifecycleOwner)
             setViewTreeViewModelStoreOwner(lifecycleOwner)
             setContent {
-                SssTheme {
-                    CapsuleBubble(
-                        state = capsuleState,
-                        onActivate = { enterSnapshotMode() },
-                    )
+                val appStrings = rememberAppStrings(prefs.appLanguage)
+                CompositionLocalProvider(LocalAppStrings provides appStrings) {
+                    SssTheme {
+                        CapsuleBubble(
+                            state = capsuleState,
+                            onActivate = { enterSnapshotMode() },
+                        )
+                    }
                 }
             }
         }
@@ -208,7 +220,11 @@ class OverlayService : Service() {
      */
     private fun enterSnapshotMode() {
         if (!Settings.canDrawOverlays(this)) {
-            Toast.makeText(this, "Concede el permiso de superposición a SSS", Toast.LENGTH_LONG).show()
+            Toast.makeText(
+                this,
+                appStrings(this, prefs.appLanguage).translate("Concede el permiso de superposición a SSS"),
+                Toast.LENGTH_LONG,
+            ).show()
             return
         }
         if (snapshotState.active) return
@@ -217,6 +233,7 @@ class OverlayService : Service() {
         // Solo se usa el OCR local para las cajas de texto; los nodos de accesibilidad
         // tienen límites imprecisos y provocaban resaltados/traducciones erróneas.
         snapshotState.prepare(emptyList())
+        snapshotActive = true
         snapshotState.provider = prefs.searchProvider
         snapshotState.imageProvider = prefs.imageProvider
         snapshotState.ocrLanguage = prefs.ocrLanguage
@@ -227,11 +244,13 @@ class OverlayService : Service() {
         // Retiramos la ventana de la cápsula (no basta con GONE: el compositor puede
         // conservar su último fotograma y colarlo en la captura).
         removeCapsuleWindow()
+        showLoadingCapsule()
 
         if (acc == null) {
+            removeLoadingCapsule()
             Toast.makeText(
                 this,
-                "Activa «Lectura de pantalla de SSS» en Accesibilidad",
+                appStrings(this, prefs.appLanguage).translate("Activa «Lectura de pantalla de SSS» en Accesibilidad"),
                 Toast.LENGTH_LONG,
             ).show()
             showSnapshotWindow(floatingCenter)
@@ -245,7 +264,15 @@ class OverlayService : Service() {
                     if (snapshotState.active) {
                         snapshotState.bitmap = bitmap
                         showSnapshotWindow(floatingCenter)
-                        if (bitmap != null) startOcr(bitmap)
+                        if (bitmap != null) {
+                            // La ventana de captura tapa la cápsula de carga: la recolocamos
+                            // encima y la mantenemos hasta que termine el OCR.
+                            removeLoadingCapsule()
+                            showLoadingCapsule()
+                            startOcr(bitmap)
+                        } else {
+                            removeLoadingCapsule()
+                        }
                     }
                 }
             }
@@ -293,6 +320,7 @@ class OverlayService : Service() {
             mainHandler.post {
                 if (snapshotState.active) {
                     snapshotState.finishOcr(token, words)
+                    removeLoadingCapsule()
                 } else {
                     snapshotState.failOcr(token)
                 }
@@ -329,7 +357,7 @@ class OverlayService : Service() {
             params.fitInsetsTypes = 0
         }
 
-        val view = ComposeView(this).apply {
+        val composeView = ComposeView(this).apply {
             setViewTreeLifecycleOwner(lifecycleOwner)
             setViewTreeSavedStateRegistryOwner(lifecycleOwner)
             setViewTreeViewModelStoreOwner(lifecycleOwner)
@@ -350,6 +378,7 @@ class OverlayService : Service() {
                         onOpenTextSearch = { text, provider -> searchOnWeb(text, provider) },
                         onOpenImageSearch = { text, provider -> searchImageOnWeb(text, provider) },
                         onOpenResultUrl = { url -> openUrl(url) },
+                        onOpenQrContent = { content -> openQrContent(content) },
                         onRecordHistory = { type, query, crop ->
                             val imageFile = crop?.let { prefs.saveHistoryImage(it) }
                             prefs.addHistory(type, query, imageFile)
@@ -385,8 +414,25 @@ class OverlayService : Service() {
                 }
             }
         }
+        val view = BackInterceptingFrameLayout(this) { exitSnapshotMode() }.apply {
+            isFocusable = true
+            isFocusableInTouchMode = true
+            // El contenedor necesita el mismo owner que el ComposeView para que
+            // Compose resuelva el recompositor del padre antes de adjuntarse.
+            setViewTreeLifecycleOwner(lifecycleOwner)
+            setViewTreeSavedStateRegistryOwner(lifecycleOwner)
+            setViewTreeViewModelStoreOwner(lifecycleOwner)
+            addView(
+                composeView,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                ),
+            )
+        }
         snapshotView = view
         windowManager.addView(view, params)
+        view.requestFocus()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             view.post {
                 runCatching {
@@ -409,6 +455,42 @@ class OverlayService : Service() {
         capsuleParams = null
     }
 
+    private fun showLoadingCapsule() {
+        if (loadingView != null) return
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+            PixelFormat.TRANSLUCENT,
+        )
+        applyPositionToParams(capsuleState.position, params)
+        val view = ComposeView(this).apply {
+            setViewTreeLifecycleOwner(lifecycleOwner)
+            setViewTreeSavedStateRegistryOwner(lifecycleOwner)
+            setViewTreeViewModelStoreOwner(lifecycleOwner)
+            setContent {
+                SssTheme {
+                    LoadingCapsule()
+                }
+            }
+        }
+        loadingView = view
+        runCatching { windowManager.addView(view, params) }.onFailure { loadingView = null }
+    }
+
+    private fun removeLoadingCapsule() {
+        loadingView?.let { view ->
+            view.visibility = View.GONE
+            runCatching { windowManager.removeViewImmediate(view) }
+        }
+        loadingView = null
+    }
+
     private fun removeSnapshotWindow() {
         snapshotView?.let { view ->
             view.visibility = View.GONE
@@ -418,6 +500,8 @@ class OverlayService : Service() {
     }
 
     private fun exitSnapshotMode() {
+        snapshotActive = false
+        removeLoadingCapsule()
         removeSnapshotWindow()
         snapshotState.reset()
         capsuleState.expanded = false
@@ -438,7 +522,11 @@ class OverlayService : Service() {
     private fun copyToClipboard(text: String) {
         val cm = getSystemService(ClipboardManager::class.java)
         cm.setPrimaryClip(ClipData.newPlainText("SSS", text))
-        Toast.makeText(this, "Texto copiado", Toast.LENGTH_SHORT).show()
+        Toast.makeText(
+            this,
+            appStrings(this, prefs.appLanguage).translate("Texto copiado"),
+            Toast.LENGTH_SHORT,
+        ).show()
     }
 
     private fun searchOnWeb(text: String, provider: SearchProvider) {
@@ -454,13 +542,37 @@ class OverlayService : Service() {
         openUrl(provider.imageSearchUrl(clean))
     }
 
+    private fun openQrContent(content: String) {
+        val trimmed = content.trim()
+        if (trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true)) {
+            openUrl(trimmed)
+            return
+        }
+        val uri = runCatching { Uri.parse(trimmed) }.getOrNull()
+        val opened = uri != null && runCatching {
+            startActivity(
+                Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+            true
+        }.getOrDefault(false)
+        if (opened) {
+            exitSnapshotMode()
+        } else {
+            copyToClipboard(trimmed)
+        }
+    }
+
     private fun openUrl(url: String) {
         exitSnapshotMode()
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         runCatching { startActivity(intent) }.onFailure {
-            Toast.makeText(this, "No hay navegador disponible", Toast.LENGTH_SHORT).show()
+            Toast.makeText(
+                this,
+                appStrings(this, prefs.appLanguage).translate("No browser available"),
+                Toast.LENGTH_SHORT,
+            ).show()
         }
     }
 
@@ -468,7 +580,11 @@ class OverlayService : Service() {
     private fun shareImageSelection() {
         val crop = snapshotState.cropImageSelection()
         if (crop == null) {
-            Toast.makeText(this, "No hay recorte para compartir", Toast.LENGTH_SHORT).show()
+            Toast.makeText(
+                this,
+                appStrings(this, prefs.appLanguage).translate("No hay recorte para compartir"),
+                Toast.LENGTH_SHORT,
+            ).show()
             return
         }
         val dir = File(cacheDir, "shared").apply { mkdirs() }
@@ -477,7 +593,11 @@ class OverlayService : Service() {
             file.outputStream().use { out -> crop.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out) }
         }.getOrDefault(false)
         if (!saved) {
-            Toast.makeText(this, "No se pudo preparar la imagen", Toast.LENGTH_SHORT).show()
+            Toast.makeText(
+                this,
+                appStrings(this, prefs.appLanguage).translate("No se pudo preparar la imagen"),
+                Toast.LENGTH_SHORT,
+            ).show()
             return
         }
         val uri = runCatching {
@@ -485,7 +605,11 @@ class OverlayService : Service() {
         }.getOrNull()
         exitSnapshotMode()
         if (uri == null) {
-            Toast.makeText(this, "No se pudo compartir la imagen", Toast.LENGTH_SHORT).show()
+            Toast.makeText(
+                this,
+                appStrings(this, prefs.appLanguage).translate("No se pudo compartir la imagen"),
+                Toast.LENGTH_SHORT,
+            ).show()
             return
         }
         val send = Intent(Intent.ACTION_SEND).apply {
@@ -494,9 +618,14 @@ class OverlayService : Service() {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         runCatching {
-            startActivity(Intent.createChooser(send, "Compartir recorte").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            val title = appStrings(this, prefs.appLanguage).translate("Compartir recorte")
+            startActivity(Intent.createChooser(send, title).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }.onFailure {
-            Toast.makeText(this, "No hay apps para compartir", Toast.LENGTH_SHORT).show()
+            Toast.makeText(
+                this,
+                appStrings(this, prefs.appLanguage).translate("No hay apps para compartir"),
+                Toast.LENGTH_SHORT,
+            ).show()
         }
     }
 
@@ -510,12 +639,13 @@ class OverlayService : Service() {
     // ----------------------------------------------------------- notificación
 
     private fun createNotificationChannel() {
+        val strings = appStrings(this, prefs.appLanguage)
         val channel = NotificationChannel(
             CHANNEL_ID,
-            "Superposición SSS",
+            strings.translate("Superposición SSS"),
             NotificationManager.IMPORTANCE_LOW,
         ).apply {
-            description = "Mantiene activa la cápsula flotante de SSS"
+            description = strings.translate("Mantiene activa la cápsula flotante de SSS")
             setShowBadge(false)
         }
         getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
@@ -545,11 +675,13 @@ class OverlayService : Service() {
             .setSmallIcon(R.drawable.ic_stat_sss)
             .setContentTitle(getString(R.string.app_name))
             .setContentText(
-                if (prefs.floatingCapsuleVisible) {
-                    "La cápsula flotante está activa"
-                } else {
-                    "Atajo de asistente activo · botón flotante oculto"
-                },
+                appStrings(this, prefs.appLanguage).translate(
+                    if (prefs.floatingCapsuleVisible) {
+                        "La cápsula flotante está activa"
+                    } else {
+                        "Atajo de asistente activo · botón flotante oculto"
+                    },
+                ),
             )
             .setContentIntent(contentIntent)
             .setOngoing(true)
@@ -583,6 +715,11 @@ class OverlayService : Service() {
         var isRunning: Boolean = false
             private set
 
+        /** True mientras el modo captura esté abierto. */
+        @Volatile
+        var snapshotActive: Boolean = false
+            private set
+
         /** Oculta la cápsula mientras la propia interfaz de SSS está en primer plano. */
         @Volatile
         private var selfUiVisible: Boolean = false
@@ -599,6 +736,15 @@ class OverlayService : Service() {
 
         fun stop(context: Context) {
             context.stopService(Intent(context, OverlayService::class.java))
+        }
+
+        fun requestCloseSnapshot(context: Context) {
+            if (!snapshotActive) return
+            runCatching {
+                context.startService(
+                    Intent(context, OverlayService::class.java).setAction(ACTION_CLOSE_SNAPSHOT),
+                )
+            }
         }
 
         /** Relee las preferencias (posición, tiempo de pulsación) en el servicio activo. */
@@ -631,5 +777,46 @@ class OverlayService : Service() {
                 runCatching { context.startActivity(assist) }
             }
         }
+    }
+}
+
+private class BackInterceptingFrameLayout(
+    context: Context,
+    private val onBack: () -> Unit,
+) : FrameLayout(context) {
+    private var backCallback: OnBackInvokedCallback? = null
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val callback = OnBackInvokedCallback { onBack() }
+            backCallback = callback
+            runCatching {
+                findOnBackInvokedDispatcher()?.registerOnBackInvokedCallback(
+                    OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                    callback,
+                )
+            }
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            backCallback?.let { callback ->
+                runCatching {
+                    findOnBackInvokedDispatcher()?.unregisterOnBackInvokedCallback(callback)
+                }
+            }
+        }
+        backCallback = null
+        super.onDetachedFromWindow()
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode == KeyEvent.KEYCODE_BACK) {
+            if (event.action == KeyEvent.ACTION_UP) onBack()
+            return true
+        }
+        return super.dispatchKeyEvent(event)
     }
 }

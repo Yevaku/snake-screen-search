@@ -130,6 +130,7 @@ private fun SssApp(
             OnboardingScreen(
                 prefs = prefs,
                 onFinish = {
+                    prefs.lastVersionCode = BuildConfig.VERSION_CODE
                     prefs.onboardingDone = true
                     onboardingDone = true
                 },

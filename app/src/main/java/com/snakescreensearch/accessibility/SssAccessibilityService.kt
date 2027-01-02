@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.provider.Settings
 import android.view.Display
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
@@ -42,6 +43,13 @@ class SssAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         instance = this
         addGestureBar()
+        val prefs = SssPreferences(this)
+        prefs.accessibilityWasEnabled = true
+        if (prefs.autostart && prefs.overlayEnabled && Settings.canDrawOverlays(this) &&
+            !OverlayService.isRunning
+        ) {
+            runCatching { OverlayService.start(this) }
+        }
     }
 
     private fun isGestureNavigation(): Boolean {
@@ -128,6 +136,10 @@ class SssAccessibilityService : AccessibilityService() {
      * gesto de asistente llega por AssistActivity, no por aquí.)
      */
     override fun onKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode == KeyEvent.KEYCODE_BACK && OverlayService.snapshotActive) {
+            if (event.action == KeyEvent.ACTION_UP) OverlayService.requestCloseSnapshot(this)
+            return true
+        }
         if (event.keyCode == KeyEvent.KEYCODE_HOME) {
             when (event.action) {
                 KeyEvent.ACTION_DOWN -> {

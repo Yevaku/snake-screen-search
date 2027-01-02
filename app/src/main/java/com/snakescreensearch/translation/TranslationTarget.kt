@@ -1,6 +1,7 @@
 package com.snakescreensearch.translation
 
 import com.snakescreensearch.i18n.LANGUAGE_CATALOG
+import com.snakescreensearch.i18n.languageLabel
 import java.util.Locale
 
 /**
@@ -16,10 +17,7 @@ data class TranslationTarget(val code: String?, val label: String) {
         val entries: List<TranslationTarget> = buildList {
             add(AUTO)
             LANGUAGE_CATALOG.forEach { item ->
-                val pretty = item.label.replaceFirstChar { ch ->
-                    if (ch.isLowerCase()) ch.titlecase(Locale.getDefault()) else ch.toString()
-                }
-                add(TranslationTarget(item.code, pretty))
+                add(TranslationTarget(item.code, languageLabel(item.code, Locale.getDefault())))
             }
         }.distinctBy { it.code }
 

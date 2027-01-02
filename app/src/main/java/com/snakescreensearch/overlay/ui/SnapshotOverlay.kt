@@ -7,6 +7,7 @@ import android.graphics.Rect
 import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.AnimatedVisibility
@@ -31,6 +32,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -49,6 +51,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -88,6 +92,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -115,6 +120,7 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -130,9 +136,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import com.snakescreensearch.i18n.appLocale
+import com.snakescreensearch.i18n.languageLabel
 import com.snakescreensearch.ocr.OcrLanguage
 import com.snakescreensearch.overlay.CapsulePosition
 import com.snakescreensearch.overlay.ImageSelection
@@ -149,7 +158,14 @@ import com.snakescreensearch.translation.LocalTranslator
 import com.snakescreensearch.translation.TranslationSource
 import com.snakescreensearch.translation.TranslationTarget
 import com.snakescreensearch.ui.theme.rememberReducedMotion
+import com.google.zxing.BinaryBitmap
+import com.google.zxing.DecodeHintType
+import com.google.zxing.MultiFormatReader
+import com.google.zxing.RGBLuminanceSource
+import com.google.zxing.common.HybridBinarizer
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -173,6 +189,7 @@ private sealed interface SearchRequest {
     data class Image(
         override val query: String,
         val provider: ImageProvider,
+        val textProvider: SearchProvider,
         val crop: Bitmap? = null,
     ) : SearchRequest
 }
@@ -182,9 +199,14 @@ private data class SearchResultsUi(
     val loading: Boolean,
     val textResults: List<SearchResultItem> = emptyList(),
     val imageResults: List<ImageResultItem> = emptyList(),
-    val error: String? = null,
     val imagesLoading: Boolean = false,
     val imagesLoaded: Boolean = false,
+    val textPage: Int = 0,
+    val imagesPage: Int = 0,
+    val textHasMore: Boolean = false,
+    val imagesHasMore: Boolean = false,
+    val textMoreLoading: Boolean = false,
+    val imagesMoreLoading: Boolean = false,
 )
 
 private data class RenderedPatch(
@@ -210,6 +232,7 @@ fun SnapshotOverlay(
     onOpenTextSearch: (String, SearchProvider) -> Unit,
     onOpenImageSearch: (String, ImageProvider) -> Unit,
     onOpenResultUrl: (String) -> Unit,
+    onOpenQrContent: (String) -> Unit,
     onRecordHistory: (String, String, Bitmap?) -> Unit,
     onShareImage: () -> Unit,
     onTextProviderChange: (SearchProvider) -> Unit,
@@ -227,6 +250,7 @@ fun SnapshotOverlay(
     val reducedMotion = rememberReducedMotion()
     val translator = remember { LocalTranslator() }
     val scope = rememberCoroutineScope()
+    val appStrings = LocalAppStrings.current
 
     var query by remember { mutableStateOf("") }
     var translationLoading by remember { mutableStateOf(false) }
@@ -253,13 +277,17 @@ fun SnapshotOverlay(
             }
             is SearchRequest.Image -> {
                 if (clean.isEmpty() && request.crop == null) {
-                    Toast.makeText(context, "Type or draw an area", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(
+                        context,
+                        appStrings.translate("Escribe o dibuja una zona"),
+                        Toast.LENGTH_SHORT,
+                    ).show()
                     return
                 }
                 if (clean.isEmpty() && !request.provider.supportsImageUpload) {
                     Toast.makeText(
                         context,
-                        "This provider does not support image search with crop. Use Google or Yandex.",
+                        appStrings.translate("This provider does not support image search with crop. Use Google or Yandex."),
                         Toast.LENGTH_LONG,
                     ).show()
                     return
@@ -270,125 +298,146 @@ fun SnapshotOverlay(
         searchMode = if (normalized is SearchRequest.Image) SearchMode.IMAGE else SearchMode.TEXT
         val historyType = when (normalized) {
             is SearchRequest.Text -> normalized.provider.label
-            is SearchRequest.Image -> "Imágenes · ${normalized.provider.label}"
+            is SearchRequest.Image -> "${appStrings.translate("Imágenes")} · ${normalized.provider.label}"
         }
         onRecordHistory(
             historyType,
             normalized.query.ifBlank { "imagen" },
             (normalized as? SearchRequest.Image)?.crop,
         )
+        val imageProvider = when (normalized) {
+            is SearchRequest.Image -> normalized.provider
+            is SearchRequest.Text -> snapshot.imageProvider
+        }
+        val textProvider = when (normalized) {
+            is SearchRequest.Image -> normalized.textProvider
+            is SearchRequest.Text -> normalized.provider
+        }
+        val hasCrop = (normalized as? SearchRequest.Image)?.crop != null
+        val hasTextQuery = normalized.query.isNotBlank()
         activeRequest = normalized
         searchNonce += 1
         selectedTab = ResultTab.ALL
-        results = SearchResultsUi(normalized, loading = true)
+        results = SearchResultsUi(
+            request = normalized,
+            loading = hasTextQuery,
+            imagesLoading = true,
+            textHasMore = hasTextQuery && textProvider.supportsPagination,
+            imagesHasMore = imageProvider.supportsPagination && !hasCrop,
+        )
         resultsVisible = true
     }
 
     LaunchedEffect(activeRequest, searchNonce) {
         val req = activeRequest ?: return@LaunchedEffect
         val queryText = req.query
-
-        if (req is SearchRequest.Image) {
-            // La búsqueda de imagen explícita (recorte) carga imagen y texto a la vez.
-            val textProvider = snapshot.provider
-            val imageProvider = req.provider
-            val crop = req.crop
-            val ui = coroutineScope {
-                val textDeferred = async {
-                    if (queryText.isBlank()) emptyList() else try {
-                        SearchClient.searchText(textProvider, queryText)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        emptyList()
-                    }
-                }
-                val imageDeferred = async {
-                    try {
-                        SearchClient.searchImages(imageProvider, queryText, crop)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        emptyList()
-                    }
-                }
-                val textResults = textDeferred.await()
-                val imageResults = imageDeferred.await()
-                val error = if (textResults.isEmpty() && imageResults.isEmpty()) {
-                    "No se pudieron cargar los resultados."
-                } else {
-                    null
-                }
-                SearchResultsUi(
-                    request = req,
-                    loading = false,
-                    textResults = textResults,
-                    imageResults = imageResults,
-                    error = error,
-                    imagesLoaded = true,
-                )
+        val imageProvider = when (req) {
+            is SearchRequest.Image -> req.provider
+            is SearchRequest.Text -> snapshot.imageProvider
+        }
+        val textProvider = when (req) {
+            is SearchRequest.Image -> req.textProvider
+            is SearchRequest.Text -> req.provider
+        }
+        val crop = (req as? SearchRequest.Image)?.crop
+        val imageAsync = async {
+            try {
+                SearchClient.searchImages(imageProvider, queryText, crop, 0)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                emptyList()
             }
-            if (activeRequest == req) results = ui
-        } else {
-            // Búsqueda de texto: los resultados de imagen se piden solo al abrir «Imágenes».
-            val textRequest = req as SearchRequest.Text
-            val textProvider = textRequest.provider
+        }
+        if (queryText.isNotBlank()) {
             val textResults = try {
-                SearchClient.searchText(textProvider, queryText)
+                SearchClient.searchText(textProvider, queryText, 0)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
                 emptyList()
             }
             if (activeRequest == req) {
-                val current = results
-                val base = if (current?.request == req) {
-                    current
-                } else {
-                    SearchResultsUi(request = req, loading = true)
-                }
-                results = base.copy(
+                val current = results ?: SearchResultsUi(req, loading = false)
+                results = current.copy(
                     loading = false,
                     textResults = textResults,
-                    error = if (textResults.isEmpty() && base.imagesLoaded && base.imageResults.isEmpty()) {
-                        "No se pudieron cargar los resultados."
-                    } else {
-                        null
-                    },
+                    textHasMore = current.textHasMore && textResults.isNotEmpty(),
+                )
+            }
+        }
+        val imageResults = imageAsync.await()
+        if (activeRequest == req) {
+            val latest = results ?: return@LaunchedEffect
+            results = latest.copy(
+                imageResults = imageResults,
+                imagesLoading = false,
+                imagesLoaded = true,
+                imagesHasMore = latest.imagesHasMore && imageResults.isNotEmpty(),
+            )
+        }
+    }
+
+    fun loadMoreText() {
+        val req = activeRequest ?: return
+        val current = results ?: return
+        if (req.query.isBlank() || current.textMoreLoading || current.loading || !current.textHasMore) return
+        val textProvider = when (req) {
+            is SearchRequest.Text -> req.provider
+            is SearchRequest.Image -> req.textProvider
+        }
+        val nextPage = current.textPage + 1
+        results = current.copy(textMoreLoading = true)
+        scope.launch {
+            val more = try {
+                SearchClient.searchText(textProvider, req.query, nextPage)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                emptyList()
+            }
+            if (activeRequest == req) {
+                val latest = results ?: return@launch
+                val seen = latest.textResults.map { it.url }.toHashSet()
+                val fresh = more.filter { seen.add(it.url) }
+                results = latest.copy(
+                    textResults = latest.textResults + fresh,
+                    textPage = nextPage,
+                    textMoreLoading = false,
+                    textHasMore = more.isNotEmpty() && fresh.isNotEmpty(),
                 )
             }
         }
     }
 
-    val currentTab = selectedTab
-    val resultsVisibleNow = resultsVisible
-    LaunchedEffect(currentTab, resultsVisibleNow, activeRequest, searchNonce) {
-        if (!resultsVisibleNow || currentTab != ResultTab.IMAGES) return@LaunchedEffect
-        val req = activeRequest ?: return@LaunchedEffect
-        if (req is SearchRequest.Image) return@LaunchedEffect
-        val current = results ?: return@LaunchedEffect
-        if (current.request != req || current.imagesLoaded || current.imagesLoading) return@LaunchedEffect
-        results = current.copy(imagesLoading = true)
-        val imageProvider = snapshot.imageProvider
-        val imageResults = try {
-            SearchClient.searchImages(imageProvider, req.query, null)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            emptyList()
+    fun loadMoreImages() {
+        val req = activeRequest ?: return
+        val current = results ?: return
+        if (current.imagesMoreLoading || current.imagesLoading || !current.imagesHasMore) return
+        val provider = when (req) {
+            is SearchRequest.Image -> req.provider
+            is SearchRequest.Text -> snapshot.imageProvider
         }
-        if (activeRequest == req) {
-            val latest = results
-            if (latest?.request == req) {
+        val crop = (req as? SearchRequest.Image)?.crop
+        val nextPage = current.imagesPage + 1
+        results = current.copy(imagesMoreLoading = true)
+        scope.launch {
+            val more = try {
+                SearchClient.searchImages(provider, req.query, crop, nextPage)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                emptyList()
+            }
+            if (activeRequest == req) {
+                val latest = results ?: return@launch
+                val seen = latest.imageResults.map { it.thumbnailUrl }.toHashSet()
+                val fresh = more.filter { seen.add(it.thumbnailUrl) }
                 results = latest.copy(
-                    imageResults = imageResults,
-                    imagesLoading = false,
-                    imagesLoaded = true,
-                    error = if (latest.textResults.isEmpty() && imageResults.isEmpty() && !latest.loading) {
-                        "No se pudieron cargar los resultados."
-                    } else {
-                        latest.error
-                    },
+                    imageResults = latest.imageResults + fresh,
+                    imagesPage = nextPage,
+                    imagesMoreLoading = false,
+                    imagesHasMore = more.isNotEmpty() && fresh.isNotEmpty(),
                 )
             }
         }
@@ -403,9 +452,17 @@ fun SnapshotOverlay(
     var captureRevealed by remember { mutableStateOf(false) }
     val captureAlpha by animateFloatAsState(
         targetValue = if (captureRevealed) 1f else 0f,
-        animationSpec = tween(durationMillis = 180),
+        animationSpec = tween(durationMillis = if (reducedMotion) 0 else 180),
         label = "capture_alpha",
     )
+
+    var qrContent by remember { mutableStateOf<String?>(null) }
+    val snapshotBitmap = snapshot.bitmap
+    LaunchedEffect(snapshotBitmap) {
+        qrContent = if (snapshotBitmap == null) null else withContext(Dispatchers.Default) {
+            detectQrContent(snapshotBitmap)
+        }
+    }
 
     LaunchedEffect(Unit) {
         visibilityState.targetState = true
@@ -557,8 +614,7 @@ fun SnapshotOverlay(
     ) {
         BoxWithConstraints(
             modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = captureAlpha)),
+                .fillMaxSize(),
         ) {
             val screenW = constraints.maxWidth
             val screenH = constraints.maxHeight
@@ -582,7 +638,7 @@ fun SnapshotOverlay(
                 val imageBitmap = remember(bmp) { bmp.asImageBitmap() }
                 Image(
                     bitmap = imageBitmap,
-                    contentDescription = "Captura de pantalla",
+                    contentDescription = appStrings.translate("Captura de pantalla"),
                     contentScale = ContentScale.FillBounds,
                     modifier = Modifier
                         .fillMaxSize()
@@ -829,6 +885,32 @@ fun SnapshotOverlay(
                 )
             }
 
+            val qr = qrContent
+            if (captureRevealed && qr != null) {
+                val isLink = isHttpUrl(qr)
+                Surface(
+                    onClick = {
+                        if (isLink) onOpenResultUrl(qr.trim()) else onOpenQrContent(qr)
+                    },
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    tonalElevation = 4.dp,
+                    shadowElevation = 8.dp,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 96.dp, start = 16.dp, end = 16.dp)
+                        .widthIn(max = 300.dp),
+                ) {
+                    Text(
+                        text = if (isLink) qr.trim() else LocalAppStrings.current.translate("Abrir"),
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    )
+                }
+            }
+
             // Toolbar flotante de selección.
             val activeBounds = selection?.bounds ?: imageSelection?.rect
             val toolbarWidthDp = when {
@@ -877,7 +959,7 @@ fun SnapshotOverlay(
                                 if (q.isEmpty() && !provider.supportsImageUpload) {
                                     Toast.makeText(
                                         context,
-                                        "This provider does not support image search. Use Google or Yandex.",
+                                        appStrings.translate("This provider does not support image search. Use Google or Yandex."),
                                         Toast.LENGTH_LONG,
                                     ).show()
                                 } else {
@@ -885,7 +967,14 @@ fun SnapshotOverlay(
                                     focusManager.clearFocus()
                                     val crop = snapshot.cropImageSelection()
                                     hideResults()
-                                    startSearch(SearchRequest.Image(q, provider, crop))
+                                    startSearch(
+                                        SearchRequest.Image(
+                                            query = q,
+                                            provider = provider,
+                                            textProvider = snapshot.provider,
+                                            crop = crop,
+                                        ),
+                                    )
                                 }
                             }
                             ToolbarButton(Icons.Rounded.Share, "Compartir") { onShareImage() }
@@ -995,17 +1084,48 @@ fun SnapshotOverlay(
                             onTextProviderSelected = { provider ->
                                 onTextProviderChange(provider)
                                 snapshot.provider = provider
+                                val matchedImage = ImageProvider.matching(provider)
+                                if (matchedImage != null) {
+                                    onImageProviderChange(matchedImage)
+                                    snapshot.imageProvider = matchedImage
+                                }
                                 val current = activeRequest
-                                if (resultsVisible && current is SearchRequest.Text) {
-                                    startSearch(SearchRequest.Text(current.query, provider))
+                                if (resultsVisible && current != null) {
+                                    when (current) {
+                                        is SearchRequest.Text -> startSearch(
+                                            SearchRequest.Text(current.query, provider),
+                                        )
+                                        is SearchRequest.Image -> startSearch(
+                                            current.copy(
+                                                provider = matchedImage ?: current.provider,
+                                                textProvider = provider,
+                                            ),
+                                        )
+                                    }
                                 }
                             },
                             onImageProviderSelected = { provider ->
                                 onImageProviderChange(provider)
                                 snapshot.imageProvider = provider
+                                provider.toSearchProvider()?.let { matched ->
+                                    if (matched != snapshot.provider) {
+                                        onTextProviderChange(matched)
+                                        snapshot.provider = matched
+                                    }
+                                }
                                 val current = activeRequest
-                                if (resultsVisible && current is SearchRequest.Image) {
-                                    startSearch(current.copy(provider = provider))
+                                if (resultsVisible && current != null) {
+                                    when (current) {
+                                        is SearchRequest.Image -> startSearch(
+                                            current.copy(
+                                                provider = provider,
+                                                textProvider = snapshot.provider,
+                                            ),
+                                        )
+                                        is SearchRequest.Text -> startSearch(
+                                            current.copy(provider = snapshot.provider),
+                                        )
+                                    }
                                 }
                             },
                             onSubmit = {
@@ -1013,21 +1133,36 @@ fun SnapshotOverlay(
                                 if (searchMode == SearchMode.IMAGE) {
                                     val crop = snapshot.imageSelection?.let { snapshot.cropImageSelection() }
                                     if (q.isEmpty() && crop == null) {
-                                        Toast.makeText(context, "Type or draw an area", Toast.LENGTH_SHORT).show()
+                                        Toast.makeText(
+                                            context,
+                                            appStrings.translate("Escribe o dibuja una zona"),
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
                                     } else if (q.isEmpty() && crop != null && !snapshot.imageProvider.supportsImageUpload) {
                                         Toast.makeText(
                                             context,
-                                            "This provider does not support image search with crop. Use Google or Yandex.",
+                                            appStrings.translate("This provider does not support image search with crop. Use Google or Yandex."),
                                             Toast.LENGTH_LONG,
                                         ).show()
                                     } else {
                                         val provider = snapshot.imageProvider
                                         query = q
                                         focusManager.clearFocus()
-                                        startSearch(SearchRequest.Image(q, provider, crop))
+                                        startSearch(
+                                            SearchRequest.Image(
+                                                query = q,
+                                                provider = provider,
+                                                textProvider = snapshot.provider,
+                                                crop = crop,
+                                            ),
+                                        )
                                     }
                                 } else if (q.isEmpty()) {
-                                    Toast.makeText(context, "Escribe o selecciona algo", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(
+                                        context,
+                                        appStrings.translate("Escribe o selecciona algo"),
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
                                 } else {
                                     query = q
                                     focusManager.clearFocus()
@@ -1084,13 +1219,41 @@ fun SnapshotOverlay(
                         },
                         imageProvider = snapshot.imageProvider,
                         onOpenImageInBrowser = {
-                            onOpenImageSearch(currentResults.request.query.ifBlank { "imagen" }, snapshot.imageProvider)
+                            val imageProvider = when (val req = currentResults.request) {
+                                is SearchRequest.Image -> req.provider
+                                is SearchRequest.Text -> snapshot.imageProvider
+                            }
+                            onOpenImageSearch(currentResults.request.query.ifBlank { "imagen" }, imageProvider)
                         },
+                        onLoadMoreText = { loadMoreText() },
+                        onLoadMoreImages = { loadMoreImages() },
+                        onSeeMoreImages = { selectedTab = ResultTab.IMAGES },
                     )
                 }
             }
         }
     }
+}
+
+private fun isHttpUrl(text: String): Boolean =
+    text.trim().startsWith("http://", ignoreCase = true) ||
+        text.trim().startsWith("https://", ignoreCase = true)
+
+private fun detectQrContent(bitmap: Bitmap): String? {
+    return runCatching {
+        val w = bitmap.width
+        val h = bitmap.height
+        val pixels = IntArray(w * h)
+        bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+        val source = RGBLuminanceSource(w, h, pixels)
+        val binary = BinaryBitmap(HybridBinarizer(source))
+        val hints = mapOf(
+            DecodeHintType.TRY_HARDER to true,
+            DecodeHintType.CHARACTER_SET to "UTF-8",
+        )
+        val result = MultiFormatReader().apply { setHints(hints) }.decodeWithState(binary)
+        result.text?.trim()?.takeIf { it.isNotEmpty() }
+    }.getOrNull()
 }
 
 private fun capsuleTransformOrigin(position: CapsulePosition) = when (position) {
@@ -1289,6 +1452,7 @@ private fun CornerButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val label = LocalAppStrings.current.translate(description)
     Surface(
         modifier = modifier.size(44.dp),
         shape = CircleShape,
@@ -1297,7 +1461,7 @@ private fun CornerButton(
         IconButton(onClick = onClick, modifier = Modifier.size(44.dp)) {
             Icon(
                 imageVector = icon,
-                contentDescription = description,
+                contentDescription = label,
                 tint = Color.White,
                 modifier = Modifier.size(24.dp),
             )
@@ -1337,8 +1501,9 @@ private fun ToolbarButton(
     description: String,
     onClick: () -> Unit,
 ) {
+    val label = LocalAppStrings.current.translate(description)
     IconButton(onClick = onClick, modifier = Modifier.size(40.dp)) {
-        Icon(imageVector = icon, contentDescription = description, modifier = Modifier.size(20.dp))
+        Icon(imageVector = icon, contentDescription = label, modifier = Modifier.size(20.dp))
     }
 }
 
@@ -1375,9 +1540,13 @@ private fun SearchCapsule(
             shrinkTowards = if (expandUp) Alignment.Bottom else Alignment.Top,
         ) + fadeOut(MaterialTheme.motionScheme.fastEffectsSpec())
     }
+    val shapeRadius by animateDpAsState(
+        targetValue = if (providerMenuOpen) 28.dp else 27.dp,
+        label = "provider_shape",
+    )
     Surface(
         modifier = modifier,
-        shape = if (providerMenuOpen) RoundedCornerShape(28.dp) else RoundedCornerShape(50),
+        shape = RoundedCornerShape(shapeRadius),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         tonalElevation = 4.dp,
         shadowElevation = 10.dp,
@@ -1438,7 +1607,7 @@ private fun SearchCapsule(
                         if (reducedMotion) {
                             Icon(
                                 Icons.Rounded.HourglassTop,
-                                contentDescription = "Detectando texto",
+                                contentDescription = LocalAppStrings.current.translate("Detectando texto"),
                                 tint = MaterialTheme.colorScheme.onPrimaryContainer,
                                 modifier = Modifier.size(18.dp),
                             )
@@ -1496,7 +1665,7 @@ private fun SearchCapsule(
                 IconButton(onClick = onTranslate, modifier = Modifier.size(40.dp)) {
                     Icon(
                         imageVector = Icons.Rounded.Translate,
-                        contentDescription = "Traducir",
+                        contentDescription = LocalAppStrings.current.translate("Traducir"),
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(22.dp),
                     )
@@ -1616,7 +1785,7 @@ private fun CapsuleOptionRow(
         if (selected) {
             Icon(
                 imageVector = Icons.Rounded.Check,
-                contentDescription = "Seleccionado",
+                contentDescription = LocalAppStrings.current.translate("Seleccionado"),
                 tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(18.dp),
             )
@@ -1641,13 +1810,19 @@ private fun TranslationCapsule(
     modifier: Modifier = Modifier,
 ) {
     var openMenu by remember { mutableStateOf<LanguageMenu?>(null) }
+    var lastMenu by remember { mutableStateOf(LanguageMenu.SOURCE) }
     val appStrings = LocalAppStrings.current
+    val locale = appLocale(appStrings.languageCode)
     val detectedTranslated = if (detectedLabel.isBlank()) "" else appStrings.translate(detectedLabel)
-    val sourceLabel = when (source) {
-        TranslationSource.AUTO -> if (detectedTranslated.isBlank()) appStrings.translate("Auto") else "${appStrings.translate("Auto")} · $detectedTranslated"
-        else -> source.label
+    val sourceLabel = when (source.code) {
+        null -> if (detectedTranslated.isBlank()) appStrings.translate("Auto") else "${appStrings.translate("Auto")} · $detectedTranslated"
+        else -> languageLabel(source.code, locale)
     }
-    val targetLabel = target.label
+    val targetLabel = target.code?.let { languageLabel(it, locale) } ?: appStrings.translate("Sistema")
+    val shapeRadius by animateDpAsState(
+        targetValue = if (openMenu != null) 28.dp else 27.dp,
+        label = "translation_shape",
+    )
     val menuEnter = if (reducedMotion) EnterTransition.None else {
         expandVertically(
             animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
@@ -1660,9 +1835,53 @@ private fun TranslationCapsule(
             shrinkTowards = if (expandUp) Alignment.Bottom else Alignment.Top,
         ) + fadeOut(MaterialTheme.motionScheme.fastEffectsSpec())
     }
+    fun open(menu: LanguageMenu) {
+        lastMenu = menu
+        openMenu = if (openMenu == menu) null else menu
+    }
+    @Composable
+    fun MenuContent(menu: LanguageMenu) {
+        when (menu) {
+            LanguageMenu.SOURCE -> CapsuleOptionsList(
+                TranslationSource.entries.map { option ->
+                    val label = when {
+                        option.code == null && detectedTranslated.isNotBlank() ->
+                            "${appStrings.translate("Auto")} · $detectedTranslated"
+                        option.code == null -> appStrings.translate("Auto")
+                        else -> languageLabel(option.code, locale)
+                    }
+                    CapsuleOption(
+                        label = label,
+                        selected = option == source,
+                        badge = option.code?.take(2)?.uppercase() ?: "A",
+                        selectedColor = MaterialTheme.colorScheme.primary,
+                        onClick = {
+                            openMenu = null
+                            if (option != source) onSourceChange(option)
+                        },
+                    )
+                },
+            )
+            LanguageMenu.TARGET -> CapsuleOptionsList(
+                TranslationTarget.entries.map { option ->
+                    CapsuleOption(
+                        label = option.code?.let { languageLabel(it, locale) }
+                            ?: appStrings.translate("Sistema"),
+                        selected = option == target,
+                        badge = option.code?.take(2)?.uppercase() ?: "S",
+                        selectedColor = MaterialTheme.colorScheme.tertiary,
+                        onClick = {
+                            openMenu = null
+                            if (option != target) onTargetChange(option)
+                        },
+                    )
+                },
+            )
+        }
+    }
     Surface(
         modifier = modifier,
-        shape = if (openMenu != null) RoundedCornerShape(28.dp) else RoundedCornerShape(50),
+        shape = RoundedCornerShape(shapeRadius),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         tonalElevation = 4.dp,
         shadowElevation = 10.dp,
@@ -1674,48 +1893,7 @@ private fun TranslationCapsule(
                     enter = menuEnter,
                     exit = menuExit,
                 ) {
-                    AnimatedContent(
-                        targetState = openMenu,
-                        transitionSpec = {
-                            EnterTransition.None togetherWith ExitTransition.None
-                        },
-                        label = "language_menu",
-                    ) { menu ->
-                        when (menu) {
-                            LanguageMenu.SOURCE -> CapsuleOptionsList(
-                                TranslationSource.entries.map { option ->
-                                    val label = if (option == TranslationSource.AUTO && detectedTranslated.isNotBlank()) {
-                                        "${appStrings.translate("Auto")} · $detectedTranslated"
-                                    } else option.label
-                                    CapsuleOption(
-                                        label = label,
-                                        selected = option == source,
-                                        badge = option.code?.take(2)?.uppercase() ?: "A",
-                                        selectedColor = MaterialTheme.colorScheme.primary,
-                                        onClick = {
-                                            openMenu = null
-                                            if (option != source) onSourceChange(option)
-                                        },
-                                    )
-                                },
-                            )
-                            LanguageMenu.TARGET -> CapsuleOptionsList(
-                                TranslationTarget.entries.map { option ->
-                                    CapsuleOption(
-                                        label = option.label,
-                                        selected = option == target,
-                                        badge = option.code?.take(2)?.uppercase() ?: "S",
-                                        selectedColor = MaterialTheme.colorScheme.tertiary,
-                                        onClick = {
-                                            openMenu = null
-                                            if (option != target) onTargetChange(option)
-                                        },
-                                    )
-                                },
-                            )
-                            null -> Unit
-                        }
-                    }
+                    MenuContent(openMenu ?: lastMenu)
                 }
             }
 
@@ -1725,7 +1903,7 @@ private fun TranslationCapsule(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Surface(
-                    onClick = { openMenu = if (openMenu == LanguageMenu.SOURCE) null else LanguageMenu.SOURCE },
+                    onClick = { open(LanguageMenu.SOURCE) },
                     shape = RoundedCornerShape(50),
                     color = MaterialTheme.colorScheme.primaryContainer,
                     contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -1754,7 +1932,7 @@ private fun TranslationCapsule(
                 )
 
                 Surface(
-                    onClick = { openMenu = if (openMenu == LanguageMenu.TARGET) null else LanguageMenu.TARGET },
+                    onClick = { open(LanguageMenu.TARGET) },
                     shape = RoundedCornerShape(50),
                     color = MaterialTheme.colorScheme.tertiaryContainer,
                     contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
@@ -1784,7 +1962,7 @@ private fun TranslationCapsule(
                     } else {
                         Icon(
                             imageVector = Icons.Rounded.Translate,
-                            contentDescription = "Salir de traducción",
+                            contentDescription = appStrings.translate("Salir de traducción"),
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(22.dp),
                         )
@@ -1798,48 +1976,7 @@ private fun TranslationCapsule(
                     enter = menuEnter,
                     exit = menuExit,
                 ) {
-                    AnimatedContent(
-                        targetState = openMenu,
-                        transitionSpec = {
-                            EnterTransition.None togetherWith ExitTransition.None
-                        },
-                        label = "language_menu_down",
-                    ) { menu ->
-                        when (menu) {
-                            LanguageMenu.SOURCE -> CapsuleOptionsList(
-                                TranslationSource.entries.map { option ->
-                                    val label = if (option == TranslationSource.AUTO && detectedTranslated.isNotBlank()) {
-                                        "${appStrings.translate("Auto")} · $detectedTranslated"
-                                    } else option.label
-                                    CapsuleOption(
-                                        label = label,
-                                        selected = option == source,
-                                        badge = option.code?.take(2)?.uppercase() ?: "A",
-                                        selectedColor = MaterialTheme.colorScheme.primary,
-                                        onClick = {
-                                            openMenu = null
-                                            if (option != source) onSourceChange(option)
-                                        },
-                                    )
-                                },
-                            )
-                            LanguageMenu.TARGET -> CapsuleOptionsList(
-                                TranslationTarget.entries.map { option ->
-                                    CapsuleOption(
-                                        label = option.label,
-                                        selected = option == target,
-                                        badge = option.code?.take(2)?.uppercase() ?: "S",
-                                        selectedColor = MaterialTheme.colorScheme.tertiary,
-                                        onClick = {
-                                            openMenu = null
-                                            if (option != target) onTargetChange(option)
-                                        },
-                                    )
-                                },
-                            )
-                            null -> Unit
-                        }
-                    }
+                    MenuContent(openMenu ?: lastMenu)
                 }
             }
         }
@@ -1853,39 +1990,110 @@ private fun SearchResultsPanel(
     selectedTab: ResultTab,
     onTabSelected: (ResultTab) -> Unit,
     reducedMotion: Boolean,
-    maxHeight: androidx.compose.ui.unit.Dp,
+    maxHeight: Dp,
     onClose: () -> Unit,
     onOpenUrl: (String) -> Unit,
     onOpenInBrowser: () -> Unit,
     imageProvider: ImageProvider,
     onOpenImageInBrowser: () -> Unit,
+    onLoadMoreText: () -> Unit,
+    onLoadMoreImages: () -> Unit,
+    onSeeMoreImages: () -> Unit,
 ) {
+    val density = LocalDensity.current
+    val appStrings = LocalAppStrings.current
+    var dragY by remember { mutableFloatStateOf(0f) }
+    val animatedDragY by animateFloatAsState(dragY, label = "results_drag")
+    var panelHeightPx by remember { mutableIntStateOf(0) }
+    val closeThreshold = with(density) { 72.dp.toPx() }
+    val requestTextProvider = when (val req = state.request) {
+        is SearchRequest.Text -> req.provider
+        is SearchRequest.Image -> req.textProvider
+    }
+    val requestImageProvider = when (val req = state.request) {
+        is SearchRequest.Text -> imageProvider
+        is SearchRequest.Image -> req.provider
+    }
     val requestProviderLabel = when (val req = state.request) {
         is SearchRequest.Text -> req.provider.label
         is SearchRequest.Image -> req.provider.label
     }
-    val activeProviderLabel = if (selectedTab == ResultTab.IMAGES) imageProvider.label else requestProviderLabel
-    val isGoogleText = state.request is SearchRequest.Text && (state.request as SearchRequest.Text).provider == SearchProvider.GOOGLE
+    val activeProviderLabel = if (selectedTab == ResultTab.IMAGES) requestImageProvider.label else requestProviderLabel
+    val activePaginationSupported = if (selectedTab == ResultTab.IMAGES) {
+        requestImageProvider.supportsPagination
+    } else {
+        requestTextProvider.supportsPagination
+    }
+    fun emptyMessage(providerLabel: String, providerName: String): String {
+        val detail = when (providerName) {
+            SearchProvider.GOOGLE.label, SearchProvider.YANDEX.label ->
+                appStrings.translate("No results; it may be a verification/captcha page or a block. Try another provider.")
+            SearchProvider.STARTPAGE.label ->
+                appStrings.translate("No results; it may have blocked the request. Try another provider.")
+            SearchProvider.MOJEEK.label ->
+                appStrings.translate("No results; automated requests may be blocked. Try another provider.")
+            else -> appStrings.translate("No results. Try another provider.")
+        }
+        return "$providerLabel: $detail"
+    }
+    val isGoogleText = requestTextProvider == SearchProvider.GOOGLE
     val googleNotice = isGoogleText && state.textResults.isNotEmpty() && state.textResults.all {
         it.url.contains("news.google.com", ignoreCase = true) ||
             it.url.contains("books.google.com", ignoreCase = true)
     }
     val query = state.request.query
     Surface(
-        modifier = Modifier.fillMaxWidth().heightIn(max = maxHeight),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(max = maxHeight)
+            .onSizeChanged { panelHeightPx = it.height }
+            .graphicsLayer { translationY = animatedDragY },
         shape = RoundedCornerShape(28.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         tonalElevation = 4.dp,
         shadowElevation = 12.dp,
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth().padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(24.dp)
+                    .pointerInput(Unit) {
+                        detectVerticalDragGestures(
+                            onVerticalDrag = { change, dragAmount ->
+                                change.consume()
+                                val maxDrag = (panelHeightPx * 0.5f).coerceAtLeast(1f)
+                                dragY = (dragY + dragAmount).coerceIn(0f, maxDrag)
+                            },
+                            onDragEnd = {
+                                if (dragY > closeThreshold) onClose()
+                                dragY = 0f
+                            },
+                            onDragCancel = {
+                                dragY = 0f
+                            },
+                        )
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(40.dp)
+                        .height(4.dp)
+                        .background(
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                            RoundedCornerShape(50),
+                        ),
+                )
+            }
+
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = query.ifBlank { "Búsqueda de imagen" },
+                        text = query.ifBlank { appStrings.translate("Búsqueda de imagen") },
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                         maxLines = 2,
@@ -1898,14 +2106,14 @@ private fun SearchResultsPanel(
                     )
                     if (googleNotice) {
                         Text(
-                            text = "Results are from Google News/Books. Use Open to open Google web in the browser.",
+                            text = appStrings.translate("Results are from Google News/Books. Use Open to open Google web in the browser."),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
                 IconButton(onClick = onClose, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Cerrar resultados", modifier = Modifier.size(20.dp))
+                    Icon(Icons.Rounded.Close, contentDescription = appStrings.translate("Cerrar resultados"), modifier = Modifier.size(20.dp))
                 }
             }
 
@@ -1931,7 +2139,7 @@ private fun SearchResultsPanel(
                         modifier = Modifier.weight(1f),
                     ) {
                         Text(
-                            text = tab.label,
+                            text = appStrings.translate(tab.label),
                             style = MaterialTheme.typography.labelLarge,
                             textAlign = TextAlign.Center,
                             maxLines = 1,
@@ -1948,96 +2156,136 @@ private fun SearchResultsPanel(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                when {
-                    state.loading -> Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.padding(vertical = 12.dp),
-                    ) {
-                        if (reducedMotion) {
-                            Icon(Icons.Rounded.HourglassTop, null, tint = MaterialTheme.colorScheme.primary)
-                        } else {
-                            LoadingIndicator(modifier = Modifier.size(28.dp), color = MaterialTheme.colorScheme.primary)
-                        }
-                        Text("Buscando…", style = MaterialTheme.typography.bodyMedium)
-                    }
-
-                    state.imagesLoading && selectedTab == ResultTab.IMAGES -> Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.padding(vertical = 12.dp),
-                    ) {
-                        if (reducedMotion) {
-                            Icon(Icons.Rounded.HourglassTop, null, tint = MaterialTheme.colorScheme.primary)
-                        } else {
-                            LoadingIndicator(modifier = Modifier.size(28.dp), color = MaterialTheme.colorScheme.primary)
-                        }
-                        Text("Buscando…", style = MaterialTheme.typography.bodyMedium)
-                    }
-
-                    state.error != null -> {
-                        Text(
-                            text = state.error,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Button(
-                            onClick = {
-                                if (selectedTab == ResultTab.IMAGES) onOpenImageInBrowser() else onOpenInBrowser()
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(LocalAppStrings.current.translate("Abrir") + " · $activeProviderLabel")
-                        }
-                    }
-
-                    else -> {
-                        val showImages = selectedTab == ResultTab.ALL || selectedTab == ResultTab.IMAGES
-                        val showWeb = selectedTab == ResultTab.ALL
-                        if (showImages && state.imagesLoaded && state.imageResults.isNotEmpty()) {
-                            if (selectedTab == ResultTab.ALL) SectionTitle("Imágenes")
-                            ImageResultsGrid(
-                                items = if (selectedTab == ResultTab.ALL) state.imageResults.take(6) else state.imageResults,
+                if (selectedTab == ResultTab.ALL) {
+                    val imageTitle = "${appStrings.translate("Imágenes")} · ${requestImageProvider.label}"
+                    SectionTitle(imageTitle)
+                    when {
+                        state.imagesLoading -> LoadingRow(reducedMotion)
+                        state.imagesLoaded && state.imageResults.isNotEmpty() -> {
+                            val preview = allImagesPreview(state.imageResults)
+                            ImageResultsRow(
+                                items = preview.items,
                                 onOpenUrl = onOpenUrl,
+                                showSeeMore = preview.showSeeMore,
+                                onSeeMore = onSeeMoreImages,
                             )
                         }
-                        if (showWeb && state.textResults.isNotEmpty()) {
+                        state.imagesLoaded && state.imageResults.isEmpty() -> Text(
+                            text = emptyMessage(requestImageProvider.label, requestImageProvider.label),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 4.dp),
+                        )
+                    }
+                    if (state.request.query.isNotBlank()) {
+                        if (state.loading) {
+                            LoadingRow(reducedMotion)
+                        } else if (state.textResults.isEmpty()) {
+                            Text(
+                                text = emptyMessage(requestTextProvider.label, requestTextProvider.label),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(vertical = 4.dp),
+                            )
+                        } else {
                             state.textResults.forEach { item ->
                                 TextResultCard(item = item, onClick = { onOpenUrl(item.url) })
                             }
+                            when {
+                                state.textMoreLoading -> LoadingRow(reducedMotion)
+                                !activePaginationSupported -> Text(
+                                    text = appStrings.translate("This provider does not support pagination."),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                state.textHasMore -> TextButton(
+                                    onClick = onLoadMoreText,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(appStrings.translate("Load more"))
+                                }
+                            }
                         }
-                        if ((selectedTab == ResultTab.IMAGES && state.imagesLoaded && state.imageResults.isEmpty()) ||
-                            (selectedTab == ResultTab.ALL && state.textResults.isEmpty() &&
-                                (!state.imagesLoaded || state.imageResults.isEmpty()))
-                        ) {
-                            Text(
-                                text = when (activeProviderLabel) {
-                                    "Google" ->
-                                        "Google returned no results; it may be a verification/captcha page or a block. Use Open to open Google in the browser or try another provider."
-                                    "Yandex" ->
-                                        "Yandex returned no results; it may be a verification/captcha page. Try another provider."
-                                    "Mojeek" ->
-                                        "Mojeek returned no results; it may block automated requests. Try another provider."
-                                    else -> "No results. Try another provider."
-                                },
-                                style = MaterialTheme.typography.bodyMedium,
+                    }
+                } else {
+                    if (state.imagesLoading) {
+                        LoadingRow(reducedMotion)
+                    } else if (state.imagesLoaded && state.imageResults.isNotEmpty()) {
+                        ImageResultsGrid(
+                            items = state.imageResults,
+                            onOpenUrl = onOpenUrl,
+                        )
+                        when {
+                            state.imagesMoreLoading -> LoadingRow(reducedMotion, Modifier.fillMaxWidth())
+                            !activePaginationSupported -> Text(
+                                text = appStrings.translate("This provider does not support pagination."),
+                                style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(vertical = 12.dp),
                             )
+                            state.imagesHasMore -> TextButton(
+                                onClick = onLoadMoreImages,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(appStrings.translate("Load more"))
+                            }
                         }
-                        TextButton(
-                            onClick = {
-                                if (selectedTab == ResultTab.IMAGES) onOpenImageInBrowser() else onOpenInBrowser()
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(LocalAppStrings.current.translate("Abrir") + " · $activeProviderLabel")
-                        }
+                    } else if (state.imagesLoaded && state.imageResults.isEmpty()) {
+                        Text(
+                            text = emptyMessage(requestImageProvider.label, requestImageProvider.label),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 4.dp),
+                        )
+                    }
+                }
+
+                if (state.textResults.isNotEmpty() || state.imagesLoaded) {
+                    TextButton(
+                        onClick = {
+                            if (selectedTab == ResultTab.IMAGES) onOpenImageInBrowser() else onOpenInBrowser()
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(appStrings.translate("Abrir") + " · $activeProviderLabel")
                     }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun LoadingRow(
+    reducedMotion: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = modifier.padding(vertical = 8.dp),
+    ) {
+        if (reducedMotion) {
+            Icon(Icons.Rounded.HourglassTop, null, tint = MaterialTheme.colorScheme.primary)
+        } else {
+            LoadingIndicator(modifier = Modifier.size(28.dp), color = MaterialTheme.colorScheme.primary)
+        }
+        Text(
+            text = LocalAppStrings.current.translate("Buscando…"),
+            style = MaterialTheme.typography.bodyMedium,
+        )
+    }
+}
+
+private const val ALL_IMAGES_MAX = 8
+
+internal data class AllImagesPreview(
+    val items: List<ImageResultItem>,
+    val showSeeMore: Boolean,
+)
+
+internal fun allImagesPreview(images: List<ImageResultItem>): AllImagesPreview {
+    val visible = images.take(ALL_IMAGES_MAX)
+    return AllImagesPreview(visible, images.size >= ALL_IMAGES_MAX)
 }
 
 @Composable
@@ -2069,6 +2317,49 @@ private fun ImageResultsGrid(
                     )
                 }
                 if (rowItems.size == 1) Spacer(modifier = Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+@Composable
+private fun ImageResultsRow(
+    items: List<ImageResultItem>,
+    onOpenUrl: (String) -> Unit,
+    showSeeMore: Boolean,
+    onSeeMore: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        items.forEach { item ->
+            ImageResultCard(
+                item = item,
+                onClick = { onOpenUrl(item.pageUrl.ifBlank { item.imageUrl }) },
+                modifier = Modifier.width(136.dp),
+                compact = true,
+            )
+        }
+        if (showSeeMore) {
+            Surface(
+                onClick = onSeeMore,
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                modifier = Modifier.size(72.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text(
+                        text = LocalAppStrings.current.translate("See more"),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        modifier = Modifier.padding(6.dp),
+                    )
+                }
             }
         }
     }
@@ -2120,6 +2411,7 @@ private fun ImageResultCard(
     item: ImageResultItem,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    compact: Boolean = false,
 ) {
     val thumbnail by produceState<ImageBitmap?>(initialValue = null, key1 = item.thumbnailUrl) {
         value = SearchClient.loadThumbnail(item.thumbnailUrl)
@@ -2134,7 +2426,7 @@ private fun ImageResultCard(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(148.dp)
+                .height(if (compact) 96.dp else 148.dp)
                 .background(MaterialTheme.colorScheme.surfaceContainerHighest),
             contentAlignment = Alignment.Center,
         ) {
@@ -2160,7 +2452,7 @@ private fun ImageResultCard(
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Text(
-                text = item.title.ifBlank { item.source.ifBlank { "Imagen" } },
+                text = item.title.ifBlank { item.source.ifBlank { LocalAppStrings.current.translate("Imagen") } },
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.Medium,
                 maxLines = 2,

@@ -36,6 +36,22 @@ class SssPreferences(context: Context) {
         get() = prefs.getBoolean(KEY_OVERLAY_ENABLED, false)
         set(value) = prefs.edit().putBoolean(KEY_OVERLAY_ENABLED, value).apply()
 
+    var autostart: Boolean
+        get() = prefs.getBoolean(KEY_AUTOSTART, false)
+        set(value) = prefs.edit().putBoolean(KEY_AUTOSTART, value).apply()
+
+    var lastVersionCode: Int
+        get() = prefs.getInt(KEY_LAST_VERSION_CODE, 0)
+        set(value) = prefs.edit().putInt(KEY_LAST_VERSION_CODE, value).apply()
+
+    var accessibilityWasEnabled: Boolean
+        get() = prefs.getBoolean(KEY_ACCESSIBILITY_WAS_ENABLED, false)
+        set(value) = prefs.edit().putBoolean(KEY_ACCESSIBILITY_WAS_ENABLED, value).apply()
+
+    var accessibilityNoticeDismissedVersion: Int
+        get() = prefs.getInt(KEY_ACCESSIBILITY_NOTICE_DISMISSED_VERSION, -1)
+        set(value) = prefs.edit().putInt(KEY_ACCESSIBILITY_NOTICE_DISMISSED_VERSION, value).apply()
+
     /** Muestra la burbuja flotante. Si es false, SSS solo se activa con Inicio/gestos/Assist. */
     var floatingCapsuleVisible: Boolean
         get() = prefs.getBoolean(KEY_FLOATING_VISIBLE, true)
@@ -59,8 +75,23 @@ class SssPreferences(context: Context) {
         set(value) = prefs.edit().putString(KEY_PROVIDER, value.name).apply()
 
     var imageProvider: ImageProvider
-        get() = ImageProvider.fromName(prefs.getString(KEY_IMAGE_PROVIDER, null))
+        get() {
+            migrateProviderDefaults()
+            return ImageProvider.fromName(prefs.getString(KEY_IMAGE_PROVIDER, null))
+        }
         set(value) = prefs.edit().putString(KEY_IMAGE_PROVIDER, value.name).apply()
+
+    private fun migrateProviderDefaults() {
+        if (prefs.getInt(KEY_PROVIDER_SCHEMA, 0) >= 1) return
+        val oldImage = prefs.getString(KEY_IMAGE_PROVIDER, null)
+        val text = SearchProvider.fromName(prefs.getString(KEY_PROVIDER, null))
+        val migrated = ImageProvider.matching(text)
+            ?: ImageProvider.fromName(oldImage)
+        prefs.edit()
+            .putString(KEY_IMAGE_PROVIDER, migrated.name)
+            .putInt(KEY_PROVIDER_SCHEMA, 1)
+            .apply()
+    }
 
     var ocrLanguage: OcrLanguage
         get() = OcrLanguage.fromName(
@@ -239,11 +270,16 @@ class SssPreferences(context: Context) {
     companion object {
         private const val PREFS_NAME = "sss_prefs"
         private const val KEY_OVERLAY_ENABLED = "overlay_enabled"
+        private const val KEY_AUTOSTART = "autostart"
+        private const val KEY_LAST_VERSION_CODE = "last_version_code"
+        private const val KEY_ACCESSIBILITY_WAS_ENABLED = "accessibility_was_enabled"
+        private const val KEY_ACCESSIBILITY_NOTICE_DISMISSED_VERSION = "accessibility_notice_dismissed_version"
         private const val KEY_FLOATING_VISIBLE = "floating_capsule_visible"
         private const val KEY_POSITION = "capsule_position"
         private const val KEY_HOLD_TIME = "hold_time_ms"
         private const val KEY_PROVIDER = "search_provider"
         private const val KEY_IMAGE_PROVIDER = "image_provider"
+        private const val KEY_PROVIDER_SCHEMA = "provider_schema"
         private const val KEY_OCR_LANGUAGE = "ocr_language"
         private const val KEY_TRANSLATION_SOURCE = "translation_source"
         private const val KEY_TRANSLATION_TARGET = "translation_target"

@@ -174,6 +174,7 @@ fun OnboardingScreen(
         LAST_STEP -> overlayOk && accessibilityOk
         else -> true
     }
+    val strings = LocalAppStrings.current
 
     Column(
         modifier = Modifier
@@ -188,15 +189,7 @@ fun OnboardingScreen(
                 .padding(top = 8.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            ShapeIconBadge(
-                imageVector = Icons.Rounded.Search,
-                contentDescription = null,
-                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                polygon = MaterialShapes.Cookie9Sided,
-                badgeSize = 40.dp,
-                iconSize = 20.dp,
-            )
+            AppIconBadge(size = 40.dp)
             Spacer(modifier = Modifier.width(10.dp))
             Text(
                 text = "Snake Screen Search",
@@ -205,7 +198,7 @@ fun OnboardingScreen(
                 modifier = Modifier.weight(1f),
             )
             AnimatedVisibility(visible = step < LAST_STEP) {
-                TextButton(onClick = onFinish) { Text("Saltar") }
+                TextButton(onClick = { finishAndActivate() }) { Text(strings.translate("Saltar")) }
             }
         }
 
@@ -279,7 +272,7 @@ fun OnboardingScreen(
                             modifier = Modifier.size(20.dp),
                         )
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Atrás")
+                        Text(strings.translate("Atrás"))
                     }
                     Button(
                         onClick = {
@@ -291,7 +284,7 @@ fun OnboardingScreen(
                             .weight(1f)
                             .height(56.dp),
                     ) {
-                        Text(if (step == LAST_STEP) "Activar SSS" else "Siguiente")
+                        Text(if (step == LAST_STEP) strings.translate("Activar SSS") else strings.translate("Siguiente"))
                         Spacer(modifier = Modifier.width(8.dp))
                         Icon(
                             imageVector = if (step == LAST_STEP) {
@@ -305,7 +298,7 @@ fun OnboardingScreen(
                     }
                 }
                 Text(
-                    text = "Sin telemetría · 100 % local",
+                    text = strings.translate("Sin telemetría · 100 % local"),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
@@ -326,6 +319,7 @@ private fun OnboardingStepPage(
     onGrantAccessibility: () -> Unit,
     onConfigureAssistant: () -> Unit,
 ) {
+    val strings = LocalAppStrings.current
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -337,20 +331,23 @@ private fun OnboardingStepPage(
         OnboardingArt(step = step, reducedMotion = reducedMotion)
 
         SssCard(containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
+            val stepLabel = LocalAppStrings.current.translate("Step {0} of {1}")
+                .replace("{0}", (step + 1).toString())
+                .replace("{1}", ONBOARDING_STEPS.toString())
             Text(
-                text = "PASO ${step + 1} DE $ONBOARDING_STEPS",
+                text = stepLabel,
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.primary,
             )
             when (step) {
                 0 -> {
                     Text(
-                        text = "Busca, traduce y copia sin salir de la app",
+                        text = strings.translate("Busca, traduce y copia sin salir de la app"),
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        text = "Congela la pantalla y busca, traduce o copia texto con OCR local.",
+                        text = strings.translate("Congela la pantalla y busca, traduce o copia texto con OCR local."),
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -358,29 +355,29 @@ private fun OnboardingStepPage(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        FeatureChip(Icons.Rounded.AutoAwesome, "OCR local")
-                        FeatureChip(Icons.Rounded.OfflineBolt, "7 idiomas")
-                        FeatureChip(Icons.Rounded.Lock, "Sin telemetría")
+                        FeatureChip(Icons.Rounded.AutoAwesome, strings.translate("OCR local"))
+                        FeatureChip(Icons.Rounded.OfflineBolt, strings.translate("7 idiomas"))
+                        FeatureChip(Icons.Rounded.Lock, strings.translate("Sin telemetría"))
                     }
                 }
 
                 1 -> {
                     Text(
-                        text = "Cápsula flotante sobre otras apps",
+                        text = strings.translate("Cápsula flotante sobre otras apps"),
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
                         text = if (overlayOk) {
-                            "Permiso concedido."
+                            strings.translate("Permiso concedido.")
                         } else {
-                            "Activa la superposición para mostrar la cápsula."
+                            strings.translate("Activa la superposición para mostrar la cápsula.")
                         },
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     StatusPill(
-                        text = if (overlayOk) "Permiso concedido" else "Permiso pendiente",
+                        text = if (overlayOk) strings.translate("Permiso concedido") else strings.translate("Permiso pendiente"),
                         ok = overlayOk,
                     )
                     if (!overlayOk) {
@@ -393,28 +390,28 @@ private fun OnboardingStepPage(
                         ) {
                             Icon(Icons.Rounded.Layers, contentDescription = null, modifier = Modifier.size(20.dp))
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Conceder superposición")
+                            Text(strings.translate("Conceder superposición"))
                         }
                     }
                 }
 
                 2 -> {
                     Text(
-                        text = "Captura y OCR en tu dispositivo",
+                        text = strings.translate("Captura y OCR en tu dispositivo"),
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
                         text = if (accessibilityOk) {
-                            "Accesibilidad activa."
+                            strings.translate("Accesibilidad activa.")
                         } else {
-                            "Activa «Lectura de pantalla de SSS» en Accesibilidad."
+                            strings.translate("Activa «Lectura de pantalla de SSS» en Accesibilidad.")
                         },
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     StatusPill(
-                        text = if (accessibilityOk) "Accesibilidad activa" else "Accesibilidad pendiente",
+                        text = if (accessibilityOk) strings.translate("Accesibilidad activa") else strings.translate("Accesibilidad pendiente"),
                         ok = accessibilityOk,
                     )
                     if (!accessibilityOk) {
@@ -431,24 +428,24 @@ private fun OnboardingStepPage(
                                 modifier = Modifier.size(20.dp),
                             )
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Abrir Accesibilidad")
+                            Text(strings.translate("Abrir Accesibilidad"))
                         }
                     }
                 }
 
                 3 -> {
                     Text(
-                        text = "Actívalo con Inicio o el gesto de asistente",
+                        text = strings.translate("Actívalo con Inicio o el gesto de asistente"),
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        text = "Actívalo con la pulsación larga de Inicio o el gesto de asistente.",
+                        text = strings.translate("Actívalo con la pulsación larga de Inicio o el gesto de asistente."),
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     StatusPill(
-                        text = if (assistantOk) "Asistente digital configurado" else "Paso opcional",
+                        text = if (assistantOk) strings.translate("Asistente digital configurado") else strings.translate("Paso opcional"),
                         ok = assistantOk,
                     )
                     if (!assistantOk) {
@@ -461,31 +458,31 @@ private fun OnboardingStepPage(
                         ) {
                             Icon(Icons.Rounded.Assistant, contentDescription = null, modifier = Modifier.size(20.dp))
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Configurar asistente")
+                            Text(strings.translate("Configurar asistente"))
                         }
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        AssistHintRow(Icons.Rounded.Home, "Botón de inicio", "Mantén pulsado Inicio")
-                        AssistHintRow(Icons.Rounded.Gesture, "Gesto de asistente", "Desliza desde la esquina inferior")
-                        AssistHintRow(Icons.Rounded.Gesture, "Barra de gestos", "Mantén pulsada la barra")
+                        AssistHintRow(Icons.Rounded.Home, strings.translate("Botón de inicio"), strings.translate("Mantén pulsado Inicio"))
+                        AssistHintRow(Icons.Rounded.Gesture, strings.translate("Gesto de asistente"), strings.translate("Desliza desde la esquina inferior"))
+                        AssistHintRow(Icons.Rounded.Gesture, strings.translate("Barra de gestos"), strings.translate("Mantén pulsada la barra"))
                     }
                 }
 
                 else -> {
                     Text(
-                        text = "Todo listo para buscar",
+                        text = strings.translate("Todo listo para buscar"),
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        text = "Mantenla pulsada o usa Inicio / gestos para congelar la pantalla.",
+                        text = strings.translate("Mantenla pulsada o usa Inicio / gestos para congelar la pantalla."),
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ChecklistRow(Icons.Rounded.Layers, "Superposición", overlayOk)
-                        ChecklistRow(Icons.Rounded.DocumentScanner, "Captura y OCR", accessibilityOk)
-                        ChecklistRow(Icons.Rounded.Assistant, "Inicio / gestos (opcional)", assistantOk)
+                        ChecklistRow(Icons.Rounded.Layers, strings.translate("Superposición"), overlayOk)
+                        ChecklistRow(Icons.Rounded.DocumentScanner, strings.translate("Captura y OCR"), accessibilityOk)
+                        ChecklistRow(Icons.Rounded.Assistant, strings.translate("Inicio / gestos (opcional)"), assistantOk)
                     }
                 }
             }
@@ -566,7 +563,7 @@ private fun ChecklistRow(
             )
             Icon(
                 imageVector = if (done) Icons.Rounded.CheckCircle else Icons.Rounded.CropFree,
-                contentDescription = if (done) "Listo" else "Opcional",
+                contentDescription = LocalAppStrings.current.translate(if (done) "Listo" else "Opcional"),
                 modifier = Modifier.size(20.dp),
             )
         }
@@ -809,6 +806,7 @@ private fun OverlayArt(drift: Float, rotate: Float) {
 
 @Composable
 private fun OcrArt(drift: Float, rotate: Float) {
+    val strings = LocalAppStrings.current
     Box(contentAlignment = Alignment.Center) {
         Box(
             modifier = Modifier
@@ -852,7 +850,7 @@ private fun OcrArt(drift: Float, rotate: Float) {
                     contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                 ) {
                     Text(
-                        text = "OCR local",
+                        text = strings.translate("OCR local"),
                         style = MaterialTheme.typography.labelMedium,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                     )
@@ -913,6 +911,7 @@ private fun OcrArt(drift: Float, rotate: Float) {
 
 @Composable
 private fun AssistArt(drift: Float, rotate: Float) {
+    val strings = LocalAppStrings.current
     Box(contentAlignment = Alignment.Center) {
         Box(
             modifier = Modifier
@@ -929,14 +928,14 @@ private fun AssistArt(drift: Float, rotate: Float) {
         ) {
             AssistOptionCard(
                 icon = Icons.Rounded.Home,
-                label = "Inicio",
+                label = strings.translate("Inicio"),
                 container = MaterialTheme.colorScheme.surfaceContainerLowest,
                 content = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.graphicsLayer { translationY = drift * 4.dp.toPx() },
             )
             AssistOptionCard(
                 icon = Icons.Rounded.Gesture,
-                label = "Gestos",
+                label = strings.translate("Gestos"),
                 container = MaterialTheme.colorScheme.surfaceContainerLowest,
                 content = MaterialTheme.colorScheme.tertiary,
                 modifier = Modifier.graphicsLayer { translationY = -drift * 4.dp.toPx() },

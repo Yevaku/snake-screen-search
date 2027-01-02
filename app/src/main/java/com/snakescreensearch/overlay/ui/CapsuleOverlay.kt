@@ -30,6 +30,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
 import com.snakescreensearch.overlay.CapsuleState
+import com.snakescreensearch.ui.LocalAppStrings
 import com.snakescreensearch.ui.theme.rememberReducedMotion
 import kotlinx.coroutines.launch
 
@@ -117,7 +118,7 @@ fun CapsuleBubble(
         ) {
             Icon(
                 imageVector = Icons.Rounded.Search,
-                contentDescription = "SSS: mantener pulsado para abrir",
+                contentDescription = LocalAppStrings.current.translate("SSS: mantener pulsado para abrir"),
                 tint = MaterialTheme.colorScheme.onPrimaryContainer,
                 modifier = Modifier.size(26.dp),
             )
@@ -128,6 +129,28 @@ fun CapsuleBubble(
                     color = MaterialTheme.colorScheme.primary,
                 )
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun LoadingCapsule(modifier: Modifier = Modifier) {
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        tonalElevation = 4.dp,
+        shadowElevation = 10.dp,
+        modifier = modifier,
+    ) {
+        Box(
+            modifier = Modifier.padding(4.dp).size(52.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            LoadingIndicator(
+                modifier = Modifier.size(30.dp),
+                color = MaterialTheme.colorScheme.primary,
+            )
         }
     }
 }

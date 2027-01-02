@@ -49,6 +49,8 @@ import androidx.compose.material.icons.rounded.Assistant
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DocumentScanner
 import androidx.compose.material.icons.rounded.Gesture
@@ -114,8 +116,11 @@ import androidx.graphics.shapes.RoundedPolygon
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.snakescreensearch.BuildConfig
 import com.snakescreensearch.assist.AssistantRole
 import com.snakescreensearch.i18n.LANGUAGE_CATALOG
+import com.snakescreensearch.i18n.appLocale
+import com.snakescreensearch.i18n.languageLabel
 import com.snakescreensearch.ocr.OcrLanguage
 import com.snakescreensearch.overlay.CapsulePosition
 import com.snakescreensearch.overlay.OverlayService
@@ -126,15 +131,17 @@ import com.snakescreensearch.search.SearchProvider
 import com.snakescreensearch.translation.TranslationTarget
 import com.snakescreensearch.ui.theme.ThemeMode
 import com.snakescreensearch.ui.theme.rememberReducedMotion
+import androidx.compose.runtime.LaunchedEffect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Locale
 import kotlin.math.roundToInt
 
 enum class SettingsCategory(val title: String, val description: String) {
     ACTIVATION("Activación y cápsula", "Cápsula, permisos y atajos"),
     SEARCH("Búsqueda", "Proveedores de texto e imágenes"),
-    LANGUAGES("Idiomas", "OCR y traducción"),
+    LANGUAGES("Idiomas", "OCR, translation and app language"),
     APPEARANCE("Apariencia", "Tema de la app"),
     HISTORY("Historial local", "Búsquedas guardadas"),
     ABOUT("Acerca de SSS", "Versión e introducción"),
@@ -173,6 +180,7 @@ fun SettingsRoot(
     }
 
     var overlayEnabled by remember { mutableStateOf(prefs.overlayEnabled) }
+    var autostart by remember { mutableStateOf(prefs.autostart) }
     var floatingVisible by remember { mutableStateOf(prefs.floatingCapsuleVisible) }
     var position by remember { mutableStateOf(prefs.capsulePosition) }
     var holdTimeMs by remember { mutableIntStateOf(prefs.holdTimeMs) }
@@ -184,6 +192,27 @@ fun SettingsRoot(
     var hasOverlayPermission by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
     var hasAccessibility by remember { mutableStateOf(isAccessibilityEnabled(context)) }
     var isAssistant by remember { mutableStateOf(AssistantRole.isDefaultAssistant(context)) }
+    var showAccessibilityNotice by remember { mutableStateOf(false) }
+
+    fun refreshUpdateNotice() {
+        val currentVersion = BuildConfig.VERSION_CODE
+        val lastVersion = prefs.lastVersionCode
+        val enabledNow = isAccessibilityEnabled(context)
+        val upgradedWithoutVersion = lastVersion == 0 && prefs.onboardingDone
+        val versionChanged = lastVersion != currentVersion
+        if ((versionChanged || upgradedWithoutVersion) &&
+            (prefs.accessibilityWasEnabled || upgradedWithoutVersion) &&
+            !enabledNow &&
+            prefs.accessibilityNoticeDismissedVersion != currentVersion
+        ) {
+            showAccessibilityNotice = true
+        }
+        if (enabledNow) showAccessibilityNotice = false
+        if (lastVersion != currentVersion) prefs.lastVersionCode = currentVersion
+        prefs.accessibilityWasEnabled = enabledNow
+    }
+
+    LaunchedEffect(Unit) { refreshUpdateNotice() }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -194,6 +223,7 @@ fun SettingsRoot(
                 isAssistant = AssistantRole.isDefaultAssistant(context)
                 history = prefs.historyEntries()
                 overlayEnabled = prefs.overlayEnabled
+                autostart = prefs.autostart
                 floatingVisible = prefs.floatingCapsuleVisible
                 position = prefs.capsulePosition
                 holdTimeMs = prefs.holdTimeMs
@@ -201,6 +231,7 @@ fun SettingsRoot(
                 imageProvider = prefs.imageProvider
                 ocrLanguage = prefs.ocrLanguage
                 translationTarget = prefs.translationTarget
+                refreshUpdateNotice()
                 if (prefs.overlayEnabled && hasOverlayPermission && !OverlayService.isRunning) {
                     OverlayService.start(context)
                 }
@@ -294,6 +325,7 @@ fun SettingsRoot(
         if (category == null) {
             SettingsHome(
                 overlayEnabled = overlayEnabled,
+                autostart = autostart,
                 floatingVisible = floatingVisible,
                 hasOverlayPermission = hasOverlayPermission,
                 hasAccessibility = hasAccessibility,
@@ -305,7 +337,14 @@ fun SettingsRoot(
                 ocrLanguage = ocrLanguage,
                 translationTarget = translationTarget,
                 themeMode = themeMode,
+                appLanguage = appLanguage,
                 history = history,
+                showAccessibilityNotice = showAccessibilityNotice,
+                onDismissAccessibilityNotice = {
+                    prefs.accessibilityNoticeDismissedVersion = BuildConfig.VERSION_CODE
+                    showAccessibilityNotice = false
+                },
+                onOpenAccessibility = ::openAccessibilitySettings,
                 onOverlayToggle = ::setOverlayEnabled,
                 onFloatingToggle = { visible ->
                     floatingVisible = visible
@@ -320,11 +359,16 @@ fun SettingsRoot(
                 category = category,
                 onBack = { selectedCategoryName = null },
                 overlayEnabled = overlayEnabled,
+                autostart = autostart,
                 floatingVisible = floatingVisible,
                 hasOverlayPermission = hasOverlayPermission,
                 hasAccessibility = hasAccessibility,
                 isAssistant = isAssistant,
                 onOverlayToggle = ::setOverlayEnabled,
+                onAutostartChange = { enabled ->
+                    autostart = enabled
+                    prefs.autostart = enabled
+                },
                 onFloatingToggle = { visible ->
                     floatingVisible = visible
                     prefs.floatingCapsuleVisible = visible
@@ -351,11 +395,21 @@ fun SettingsRoot(
                 onProviderChange = { option ->
                     provider = option
                     prefs.searchProvider = option
+                    ImageProvider.matching(option)?.let { matched ->
+                        imageProvider = matched
+                        prefs.imageProvider = matched
+                        if (OverlayService.isRunning) OverlayService.refresh(context)
+                    }
                 },
                 imageProvider = imageProvider,
                 onImageProviderChange = { option ->
                     imageProvider = option
                     prefs.imageProvider = option
+                    option.toSearchProvider()?.let { matched ->
+                        provider = matched
+                        prefs.searchProvider = matched
+                        if (OverlayService.isRunning) OverlayService.refresh(context)
+                    }
                 },
                 ocrLanguage = ocrLanguage,
                 onOcrLanguageChange = { language ->
@@ -388,6 +442,7 @@ fun SettingsRoot(
 @Composable
 private fun SettingsHome(
     overlayEnabled: Boolean,
+    autostart: Boolean,
     floatingVisible: Boolean,
     hasOverlayPermission: Boolean,
     hasAccessibility: Boolean,
@@ -399,7 +454,11 @@ private fun SettingsHome(
     ocrLanguage: OcrLanguage,
     translationTarget: TranslationTarget,
     themeMode: ThemeMode,
+    appLanguage: String,
     history: List<HistoryEntry>,
+    showAccessibilityNotice: Boolean,
+    onDismissAccessibilityNotice: () -> Unit,
+    onOpenAccessibility: () -> Unit,
     onOverlayToggle: (Boolean) -> Unit,
     onFloatingToggle: (Boolean) -> Unit,
     onGrantOverlay: () -> Unit,
@@ -420,15 +479,7 @@ private fun SettingsHome(
             horizontalArrangement = Arrangement.spacedBy(14.dp),
             modifier = Modifier.padding(top = 4.dp, bottom = 4.dp),
         ) {
-            ShapeIconBadge(
-                imageVector = Icons.Rounded.Search,
-                contentDescription = null,
-                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                polygon = MaterialShapes.Cookie9Sided,
-                badgeSize = 56.dp,
-                iconSize = 28.dp,
-            )
+            AppIconBadge(size = 56.dp)
             Column {
                 Text(
                     text = "Snake Screen Search",
@@ -436,10 +487,47 @@ private fun SettingsHome(
                     fontWeight = FontWeight.Bold,
                 )
                 Text(
-                    text = "OCR y búsqueda local",
+                    text = strings.translate("OCR y búsqueda local"),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+        }
+
+        if (showAccessibilityNotice) {
+            SssCard(containerColor = MaterialTheme.colorScheme.errorContainer) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Shield,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.size(22.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = strings.translate(
+                                "Accessibility was turned off after updating the app. Turn it back on to keep capturing the screen.",
+                            ),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                        )
+                        TextButton(onClick = onOpenAccessibility) {
+                            Text(strings.translate("Abrir Accesibilidad"))
+                        }
+                    }
+                    IconButton(onClick = onDismissAccessibilityNotice, modifier = Modifier.size(32.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = strings.translate("Cerrar"),
+                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
             }
         }
 
@@ -452,16 +540,16 @@ private fun SettingsHome(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = if (active) "SSS está activo" else "Activa SSS",
+                        text = if (active) strings.translate("SSS está activo") else strings.translate("Activa SSS"),
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
                     )
                     Text(
                         text = if (active) {
-                            if (floatingVisible) "Cápsula + Inicio / gestos" else "Solo atajo de inicio / gestos"
+                            if (floatingVisible) strings.translate("Cápsula + Inicio / gestos") else strings.translate("Solo atajo de inicio / gestos")
                         } else {
-                            "Cápsula, atajo de asistente y OCR local"
+                            strings.translate("Cápsula, atajo de asistente y OCR local")
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -488,7 +576,7 @@ private fun SettingsHome(
                 ) {
                     Icon(Icons.Rounded.Layers, contentDescription = null, modifier = Modifier.size(20.dp))
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Conceder superposición")
+                    Text(strings.translate("Conceder superposición"))
                 }
             } else {
                 Row(
@@ -498,15 +586,15 @@ private fun SettingsHome(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (overlayEnabled) "SSS activado" else "SSS desactivado",
+                            text = if (overlayEnabled) strings.translate("SSS activado") else strings.translate("SSS desactivado"),
                             style = MaterialTheme.typography.titleSmall,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                         )
                         Text(
                             text = if (overlayEnabled) {
-                                "Posición ${position.label.lowercase()} · ${holdTimeMs} ms"
+                                "${LocalAppStrings.current.translate("Posición")} ${LocalAppStrings.current.translate(position.label).lowercase()} · ${holdTimeMs} ms"
                             } else {
-                                "Activa la cápsula o usa el atajo"
+                                strings.translate("Activa la cápsula o usa el atajo")
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -524,15 +612,15 @@ private fun SettingsHome(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Botón flotante",
+                            text = strings.translate("Botón flotante"),
                             style = MaterialTheme.typography.titleSmall,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                         )
                         Text(
                             text = if (floatingVisible) {
-                                "Visible en el borde de la pantalla"
+                                strings.translate("Visible en el borde de la pantalla")
                             } else {
-                                "Oculto · solo atajo de inicio / gestos"
+                                strings.translate("Oculto · solo atajo de inicio / gestos")
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -549,13 +637,13 @@ private fun SettingsHome(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                StatusPill(text = "Superposición", ok = hasOverlayPermission)
+                StatusPill(text = strings.translate("Superposición"), ok = hasOverlayPermission)
                 StatusPill(text = "OCR", ok = hasAccessibility)
-                StatusPill(text = "Inicio / gestos", ok = isAssistant)
+                StatusPill(text = strings.translate("Inicio / gestos"), ok = isAssistant)
             }
         }
 
-        SectionLabel("Configuración por categorías")
+        SectionLabel(strings.translate("Configuración por categorías"))
 
         SettingsCategory.entries.forEach { category ->
             val summary = when (category) {
@@ -569,7 +657,15 @@ private fun SettingsHome(
                 }
 
                 SettingsCategory.SEARCH -> "${provider.label} · ${imageProvider.label} · ${strings.translate("Imágenes")}"
-                SettingsCategory.LANGUAGES -> "OCR ${ocrLanguage.shortLabel} · ${strings.translate("Traducir hacia")} ${translationTarget.label}"
+                SettingsCategory.LANGUAGES -> {
+                    val locale = appLocale(appLanguage)
+                    val languagePref = if (appLanguage == "system") {
+                        strings.translate("Sistema")
+                    } else {
+                        languageLabel(appLanguage, locale)
+                    }
+                    "OCR ${ocrLanguage.shortLabel} · ${strings.translate("Traducir hacia")} ${languageLabelFor(translationTarget, locale, strings.translate("Sistema"))} · ${strings.translate("Idioma de la app")}: $languagePref"
+                }
                 SettingsCategory.APPEARANCE -> "${strings.translate("Tema de la app")}: ${strings.translate(themeMode.label)}"
                 SettingsCategory.HISTORY -> if (history.isEmpty()) {
                     strings.translate("Sin búsquedas todavía")
@@ -577,7 +673,7 @@ private fun SettingsHome(
                     "${history.size} · ${strings.translate("Historial local")}"
                 }
 
-                SettingsCategory.ABOUT -> strings.translate("Versión 0.1.0 · Software libre (MIT)")
+                SettingsCategory.ABOUT -> appVersionLine(strings)
             }
             CategoryCard(
                 category = category,
@@ -587,7 +683,7 @@ private fun SettingsHome(
         }
 
         Text(
-            text = "Sin telemetría · 100 % local",
+            text = strings.translate("Sin telemetría · 100 % local"),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
@@ -604,6 +700,7 @@ private fun CategoryCard(
     summary: String,
     onClick: () -> Unit,
 ) {
+    val strings = LocalAppStrings.current
     val visuals = visualsFor(category)
     val (container, content) = when (category) {
         SettingsCategory.ACTIVATION -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
@@ -633,7 +730,7 @@ private fun CategoryCard(
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = category.title,
+                    text = strings.translate(category.title),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                 )
@@ -645,7 +742,7 @@ private fun CategoryCard(
             }
             Icon(
                 imageVector = Icons.Rounded.ChevronRight,
-                contentDescription = "Abrir ${category.title}",
+                contentDescription = LocalAppStrings.current.translate("Abrir") + " ${LocalAppStrings.current.translate(category.title)}",
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
@@ -659,11 +756,13 @@ private fun CategoryDetailScreen(
     category: SettingsCategory,
     onBack: () -> Unit,
     overlayEnabled: Boolean,
+    autostart: Boolean,
     floatingVisible: Boolean,
     hasOverlayPermission: Boolean,
     hasAccessibility: Boolean,
     isAssistant: Boolean,
     onOverlayToggle: (Boolean) -> Unit,
+    onAutostartChange: (Boolean) -> Unit,
     onFloatingToggle: (Boolean) -> Unit,
     onGrantOverlay: () -> Unit,
     onOpenAccessibility: () -> Unit,
@@ -688,6 +787,7 @@ private fun CategoryDetailScreen(
     onClearHistory: () -> Unit,
     onReplayOnboarding: () -> Unit,
 ) {
+    val strings = LocalAppStrings.current
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -706,7 +806,7 @@ private fun CategoryDetailScreen(
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = "Volver",
+                    contentDescription = LocalAppStrings.current.translate("Volver"),
                 )
             }
             Column(modifier = Modifier.weight(1f)) {
@@ -716,7 +816,7 @@ private fun CategoryDetailScreen(
                     fontWeight = FontWeight.Bold,
                 )
                 Text(
-                    text = category.description,
+                    text = strings.translate(category.description),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -734,11 +834,13 @@ private fun CategoryDetailScreen(
             when (category) {
                 SettingsCategory.ACTIVATION -> ActivationDetail(
                     overlayEnabled = overlayEnabled,
+                    autostart = autostart,
                     floatingVisible = floatingVisible,
                     hasOverlayPermission = hasOverlayPermission,
                     hasAccessibility = hasAccessibility,
                     isAssistant = isAssistant,
                     onOverlayToggle = onOverlayToggle,
+                    onAutostartChange = onAutostartChange,
                     onFloatingToggle = onFloatingToggle,
                     onGrantOverlay = onGrantOverlay,
                     onOpenAccessibility = onOpenAccessibility,
@@ -761,13 +863,13 @@ private fun CategoryDetailScreen(
                     onOcrLanguageChange = onOcrLanguageChange,
                     translationTarget = translationTarget,
                     onTranslationTargetChange = onTranslationTargetChange,
+                    appLanguage = appLanguage,
+                    onAppLanguageChange = onAppLanguageChange,
                 )
 
                 SettingsCategory.APPEARANCE -> AppearanceDetail(
                     themeMode = themeMode,
                     onThemeModeChange = onThemeModeChange,
-                    appLanguage = appLanguage,
-                    onAppLanguageChange = onAppLanguageChange,
                 )
 
                 SettingsCategory.HISTORY -> HistoryDetail(
@@ -786,11 +888,13 @@ private fun CategoryDetailScreen(
 @Composable
 private fun ActivationDetail(
     overlayEnabled: Boolean,
+    autostart: Boolean,
     floatingVisible: Boolean,
     hasOverlayPermission: Boolean,
     hasAccessibility: Boolean,
     isAssistant: Boolean,
     onOverlayToggle: (Boolean) -> Unit,
+    onAutostartChange: (Boolean) -> Unit,
     onFloatingToggle: (Boolean) -> Unit,
     onGrantOverlay: () -> Unit,
     onOpenAccessibility: () -> Unit,
@@ -800,17 +904,18 @@ private fun ActivationDetail(
     holdTimeMs: Int,
     onHoldTimeChange: (Int) -> Unit,
 ) {
+    val strings = LocalAppStrings.current
     SettingCard(
         icon = Icons.Rounded.TouchApp,
-        title = "Activar SSS",
-        subtitle = "Cápsula flotante y atajos de captura",
+        title = strings.translate("Activar SSS"),
+        subtitle = strings.translate("Cápsula flotante y atajos de captura"),
         polygon = MaterialShapes.Cookie9Sided,
         accentContainer = MaterialTheme.colorScheme.primaryContainer,
         accentContent = MaterialTheme.colorScheme.onPrimaryContainer,
     ) {
         if (!hasOverlayPermission) {
             Text(
-                text = "Concede el permiso de superposición para mostrar la cápsula sobre otras apps.",
+                text = strings.translate("Concede el permiso de superposición para mostrar la cápsula sobre otras apps."),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -823,7 +928,7 @@ private fun ActivationDetail(
             ) {
                 Icon(Icons.Rounded.Layers, contentDescription = null, modifier = Modifier.size(20.dp))
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Conceder permiso")
+                Text(strings.translate("Conceder permiso"))
             }
         } else {
             Row(
@@ -833,14 +938,16 @@ private fun ActivationDetail(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = if (overlayEnabled) "SSS activado" else "SSS desactivado",
+                        text = if (overlayEnabled) strings.translate("SSS activado") else strings.translate("SSS desactivado"),
                         style = MaterialTheme.typography.titleSmall,
                     )
                     Text(
                         text = if (overlayEnabled) {
-                            "Mantén pulsada la cápsula $holdTimeMs ms"
+                            LocalAppStrings.current
+                                .translate("Mantén pulsada la cápsula {0} ms")
+                                .replace("{0}", holdTimeMs.toString())
                         } else {
-                            "Activa la cápsula"
+                            strings.translate("Activa la cápsula")
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -851,13 +958,36 @@ private fun ActivationDetail(
                     onCheckedChange = onOverlayToggle,
                 )
             }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = strings.translate("Start with system"),
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    Text(
+                        text = strings.translate(
+                            "Start SSS automatically when the device boots",
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = autostart,
+                    onCheckedChange = onAutostartChange,
+                )
+            }
         }
     }
 
     SettingCard(
         icon = Icons.Rounded.Layers,
-        title = "Botón flotante",
-        subtitle = "Cápsula flotante sobre otras apps",
+        title = strings.translate("Botón flotante"),
+        subtitle = strings.translate("Cápsula flotante sobre otras apps"),
         polygon = MaterialShapes.Cookie4Sided,
         accentContainer = MaterialTheme.colorScheme.tertiaryContainer,
         accentContent = MaterialTheme.colorScheme.onTertiaryContainer,
@@ -869,14 +999,14 @@ private fun ActivationDetail(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = if (floatingVisible) "Botón flotante visible" else "Botón flotante oculto",
+                    text = if (floatingVisible) strings.translate("Botón flotante visible") else strings.translate("Botón flotante oculto"),
                     style = MaterialTheme.typography.titleSmall,
                 )
                 Text(
                     text = if (floatingVisible) {
-                        "Puedes mantenerlo pulsado para congelar la pantalla"
+                        strings.translate("Puedes mantenerlo pulsado para congelar la pantalla")
                     } else {
-                        "Solo queda el atajo de inicio / gestos y Assist"
+                        strings.translate("Solo queda el atajo de inicio / gestos y Assist")
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -889,7 +1019,7 @@ private fun ActivationDetail(
         }
         if (!floatingVisible) {
             StatusPill(
-                text = if (isAssistant) "Atajo de asistente listo" else "Configura el asistente para activar SSS",
+                text = if (isAssistant) strings.translate("Atajo de asistente listo") else strings.translate("Configura el asistente para activar SSS"),
                 ok = isAssistant,
             )
             if (!isAssistant) {
@@ -902,7 +1032,7 @@ private fun ActivationDetail(
                 ) {
                     Icon(Icons.Rounded.Assistant, contentDescription = null, modifier = Modifier.size(20.dp))
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Configurar asistente")
+                    Text(strings.translate("Configurar asistente"))
                 }
             }
         }
@@ -910,8 +1040,8 @@ private fun ActivationDetail(
 
     SettingCard(
         icon = Icons.Rounded.TouchApp,
-        title = "Posición de la cápsula",
-        subtitle = "Elige el borde de la pantalla",
+        title = strings.translate("Posición de la cápsula"),
+        subtitle = strings.translate("Elige el borde de la pantalla"),
         polygon = MaterialShapes.Cookie4Sided,
         accentContainer = MaterialTheme.colorScheme.secondaryContainer,
         accentContent = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -919,7 +1049,7 @@ private fun ActivationDetail(
         ExpressiveChoiceGroup(
             options = CapsulePosition.entries,
             selected = position,
-            label = { it.label },
+            label = { strings.translate(it.label) },
             onSelected = onPositionChange,
             modifier = Modifier.fillMaxWidth(),
             softWrap = false,
@@ -928,8 +1058,8 @@ private fun ActivationDetail(
 
     SettingCard(
         icon = Icons.Rounded.TouchApp,
-        title = "Tiempo de pulsación",
-        subtitle = "Cuánto hay que mantener pulsada la cápsula",
+        title = strings.translate("Tiempo de pulsación"),
+        subtitle = strings.translate("Cuánto hay que mantener pulsada la cápsula"),
         polygon = MaterialShapes.Sunny,
         accentContainer = MaterialTheme.colorScheme.tertiaryContainer,
         accentContent = MaterialTheme.colorScheme.onTertiaryContainer,
@@ -959,7 +1089,7 @@ private fun ActivationDetail(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
-                text = "Duración",
+                text = strings.translate("Duración"),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -980,14 +1110,14 @@ private fun ActivationDetail(
 
     SettingCard(
         icon = Icons.Rounded.Assistant,
-        title = "Botón de inicio o gestos",
-        subtitle = "Activa SSS como asistente digital del sistema",
+        title = strings.translate("Botón de inicio o gestos"),
+        subtitle = strings.translate("Activa SSS como asistente digital del sistema"),
         polygon = MaterialShapes.SoftBurst,
         accentContainer = MaterialTheme.colorScheme.primaryContainer,
         accentContent = MaterialTheme.colorScheme.onPrimaryContainer,
     ) {
         StatusPill(
-            text = if (isAssistant) "Asistente digital configurado" else "Asistente no configurado",
+            text = if (isAssistant) strings.translate("Asistente digital configurado") else strings.translate("Asistente no configurado"),
             ok = isAssistant,
         )
         if (!isAssistant) {
@@ -1000,34 +1130,42 @@ private fun ActivationDetail(
             ) {
                 Icon(Icons.Rounded.Assistant, contentDescription = null, modifier = Modifier.size(20.dp))
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Configurar asistente")
+                Text(strings.translate("Configurar asistente"))
             }
         }
-        AssistHintRowLocal(Icons.Rounded.Home, "Botón de inicio", "Mantén pulsado Inicio")
-        AssistHintRowLocal(Icons.Rounded.Gesture, "Barra de gestos", "Mantén pulsada la barra")
-        AssistHintRowLocal(Icons.Rounded.Gesture, "Gesto de asistente", "Desliza desde la esquina inferior")
+        AssistHintRowLocal(Icons.Rounded.Home, strings.translate("Botón de inicio"), strings.translate("Mantén pulsado Inicio"))
+        AssistHintRowLocal(Icons.Rounded.Gesture, strings.translate("Barra de gestos"), strings.translate("Mantén pulsada la barra"))
+        AssistHintRowLocal(Icons.Rounded.Gesture, strings.translate("Gesto de asistente"), strings.translate("Desliza desde la esquina inferior"))
     }
 
     SettingCard(
         icon = Icons.Rounded.Shield,
-        title = "Permisos",
-        subtitle = "Solo se usan cuando tú activas SSS",
+        title = strings.translate("Permisos"),
+        subtitle = strings.translate("Solo se usan cuando tú activas SSS"),
         polygon = MaterialShapes.Clover4Leaf,
         accentContainer = MaterialTheme.colorScheme.secondaryContainer,
         accentContent = MaterialTheme.colorScheme.onSecondaryContainer,
     ) {
         PermissionRow(
-            title = "Superposición",
-            description = if (hasOverlayPermission) "Concedido" else "Necesario para la cápsula flotante",
+            title = strings.translate("Superposición"),
+            description = if (hasOverlayPermission) {
+                strings.translate("Concedido")
+            } else {
+                strings.translate("Necesario para la cápsula flotante")
+            },
             ok = hasOverlayPermission,
-            actionLabel = if (hasOverlayPermission) null else "Conceder",
+            actionLabel = if (hasOverlayPermission) null else strings.translate("Conceder"),
             onAction = onGrantOverlay,
         )
         PermissionRow(
-            title = "Accesibilidad (captura + OCR)",
-            description = if (hasAccessibility) "Activo" else "Necesario para congelar la pantalla",
+            title = strings.translate("Accesibilidad (captura + OCR)"),
+            description = if (hasAccessibility) {
+                strings.translate("Activo")
+            } else {
+                strings.translate("Necesario para congelar la pantalla")
+            },
             ok = hasAccessibility,
-            actionLabel = if (hasAccessibility) null else "Abrir",
+            actionLabel = if (hasAccessibility) null else strings.translate("Abrir"),
             onAction = onOpenAccessibility,
         )
     }
@@ -1111,10 +1249,11 @@ private fun SearchDetail(
     imageProvider: ImageProvider,
     onImageProviderChange: (ImageProvider) -> Unit,
 ) {
+    val strings = LocalAppStrings.current
     SettingCard(
         icon = Icons.AutoMirrored.Rounded.ManageSearch,
-        title = "Búsqueda de texto",
-        subtitle = "Proveedor para el texto seleccionado",
+        title = strings.translate("Búsqueda de texto"),
+        subtitle = strings.translate("Proveedor para el texto seleccionado"),
         polygon = MaterialShapes.Cookie9Sided,
         accentContainer = MaterialTheme.colorScheme.secondaryContainer,
         accentContent = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -1130,8 +1269,8 @@ private fun SearchDetail(
 
     SettingCard(
         icon = Icons.Rounded.ImageSearch,
-        title = "Búsqueda de imágenes",
-        subtitle = "Proveedor para recortes y lazos",
+        title = strings.translate("Búsqueda de imágenes"),
+        subtitle = strings.translate("Proveedor para recortes y lazos"),
         polygon = MaterialShapes.Clover4Leaf,
         accentContainer = MaterialTheme.colorScheme.tertiaryContainer,
         accentContent = MaterialTheme.colorScheme.onTertiaryContainer,
@@ -1146,8 +1285,10 @@ private fun SearchDetail(
     }
 
     Text(
-        text = "Online searches send your query to the selected provider. " +
-            "There is no telemetry or analytics. The default provider is DuckDuckGo.",
+        text = strings.translate(
+            "Online searches send your query only to the selected provider. " +
+                "There is no telemetry or analytics. The default provider is DuckDuckGo.",
+        ),
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
@@ -1159,11 +1300,52 @@ private fun LanguagesDetail(
     onOcrLanguageChange: (OcrLanguage) -> Unit,
     translationTarget: TranslationTarget,
     onTranslationTargetChange: (TranslationTarget) -> Unit,
+    appLanguage: String,
+    onAppLanguageChange: (String) -> Unit,
 ) {
+    val strings = LocalAppStrings.current
+    var appLanguageDialogOpen by remember { mutableStateOf(false) }
+    val locale = appLocale(appLanguage)
+    val currentLanguageLabel = if (appLanguage == "system") {
+        LocalAppStrings.current.translate("Sistema")
+    } else {
+        languageLabel(appLanguage, locale)
+    }
     SettingCard(
         icon = Icons.Rounded.Translate,
-        title = "Idioma del sistema detectado",
-        subtitle = OcrLanguage.systemLanguageLabel(),
+        title = strings.translate("Idioma de la app"),
+        subtitle = currentLanguageLabel,
+        polygon = MaterialShapes.Clover4Leaf,
+        accentContainer = MaterialTheme.colorScheme.secondaryContainer,
+        accentContent = MaterialTheme.colorScheme.onSecondaryContainer,
+    ) {
+        Button(
+            onClick = { appLanguageDialogOpen = true },
+            shape = RoundedCornerShape(50),
+            modifier = Modifier.fillMaxWidth().height(48.dp),
+        ) {
+            Text(strings.translate("Cambiar idioma"))
+        }
+    }
+    if (appLanguageDialogOpen) {
+        val options = listOf("system" to LocalAppStrings.current.translate("Sistema")) +
+            LANGUAGE_CATALOG.map { item -> item.code to languageLabel(item.code, locale) }
+        LanguagePickerDialog(
+            title = strings.translate("Idioma de la app"),
+            options = options,
+            selectedCode = appLanguage,
+            onSelect = { code ->
+                appLanguageDialogOpen = false
+                onAppLanguageChange(code)
+            },
+            onDismiss = { appLanguageDialogOpen = false },
+        )
+    }
+
+    SettingCard(
+        icon = Icons.Rounded.Translate,
+        title = strings.translate("Idioma del sistema detectado"),
+        subtitle = strings.translate(OcrLanguage.systemLanguageLabel()),
         polygon = MaterialShapes.Sunny,
         accentContainer = MaterialTheme.colorScheme.primaryContainer,
         accentContent = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -1172,8 +1354,8 @@ private fun LanguagesDetail(
 
     SettingCard(
         icon = Icons.Rounded.TextFields,
-        title = "OCR en el dispositivo",
-        subtitle = "Detección de texto local con Tesseract",
+        title = strings.translate("OCR en el dispositivo"),
+        subtitle = strings.translate("Detección de texto local con Tesseract"),
         polygon = MaterialShapes.Clover4Leaf,
         accentContainer = MaterialTheme.colorScheme.secondaryContainer,
         accentContent = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -1186,7 +1368,7 @@ private fun LanguagesDetail(
                 ExpressiveFilterChip(
                     selected = ocrLanguage == option,
                     onClick = { onOcrLanguageChange(option) },
-                    label = option.label,
+                    label = strings.translate(option.label),
                 )
             }
         }
@@ -1195,8 +1377,8 @@ private fun LanguagesDetail(
     var targetDialogOpen by remember { mutableStateOf(false) }
     SettingCard(
         icon = Icons.Rounded.Translate,
-        title = "Traducir hacia",
-        subtitle = "Idioma destino de la traducción in situ",
+        title = strings.translate("Traducir hacia"),
+        subtitle = strings.translate("Idioma destino de la traducción in situ"),
         polygon = MaterialShapes.Cookie4Sided,
         accentContainer = MaterialTheme.colorScheme.tertiaryContainer,
         accentContent = MaterialTheme.colorScheme.onTertiaryContainer,
@@ -1206,15 +1388,19 @@ private fun LanguagesDetail(
             shape = RoundedCornerShape(50),
             modifier = Modifier.fillMaxWidth().height(48.dp),
         ) {
-            Text("Cambiar idioma")
+            Text(strings.translate("Cambiar idioma"))
         }
     }
     if (targetDialogOpen) {
         val options = TranslationTarget.entries.map { target ->
-            (target.code ?: "auto") to target.label
+            (target.code ?: "auto") to languageLabelFor(
+                target,
+                locale,
+                LocalAppStrings.current.translate("Sistema"),
+            )
         }
         LanguagePickerDialog(
-            title = "Traducir hacia",
+            title = strings.translate("Traducir hacia"),
             options = options,
             selectedCode = translationTarget.code ?: "auto",
             onSelect = { code ->
@@ -1230,54 +1416,12 @@ private fun LanguagesDetail(
 private fun AppearanceDetail(
     themeMode: ThemeMode,
     onThemeModeChange: (ThemeMode) -> Unit,
-    appLanguage: String,
-    onAppLanguageChange: (String) -> Unit,
 ) {
-    var appLanguageDialogOpen by remember { mutableStateOf(false) }
-    val currentLanguageLabel = if (appLanguage == "system") {
-        "Sistema"
-    } else {
-        LANGUAGE_CATALOG.firstOrNull { it.code == appLanguage }?.label
-            ?.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
-            ?: appLanguage
-    }
-    SettingCard(
-        icon = Icons.Rounded.Translate,
-        title = "Idioma de la app",
-        subtitle = currentLanguageLabel,
-        polygon = MaterialShapes.Clover4Leaf,
-        accentContainer = MaterialTheme.colorScheme.secondaryContainer,
-        accentContent = MaterialTheme.colorScheme.onSecondaryContainer,
-    ) {
-        Button(
-            onClick = { appLanguageDialogOpen = true },
-            shape = RoundedCornerShape(50),
-            modifier = Modifier.fillMaxWidth().height(48.dp),
-        ) {
-            Text("Cambiar idioma")
-        }
-    }
-    if (appLanguageDialogOpen) {
-        val options = listOf("system" to "Sistema") + LANGUAGE_CATALOG.map { item ->
-            item.code to item.label.replaceFirstChar { ch ->
-                if (ch.isLowerCase()) ch.titlecase() else ch.toString()
-            }
-        }
-        LanguagePickerDialog(
-            title = "Idioma de la app",
-            options = options,
-            selectedCode = appLanguage,
-            onSelect = { code ->
-                appLanguageDialogOpen = false
-                onAppLanguageChange(code)
-            },
-            onDismiss = { appLanguageDialogOpen = false },
-        )
-    }
+    val strings = LocalAppStrings.current
     SettingCard(
         icon = Icons.Rounded.Palette,
-        title = "Tema de la app",
-        subtitle = "Colores dinámicos de Material You en Android 12+",
+        title = strings.translate("Tema de la app"),
+        subtitle = strings.translate("Colores dinámicos de Material You en Android 12+"),
         polygon = MaterialShapes.Flower,
         accentContainer = MaterialTheme.colorScheme.tertiaryContainer,
         accentContent = MaterialTheme.colorScheme.onTertiaryContainer,
@@ -1285,7 +1429,7 @@ private fun AppearanceDetail(
         ExpressiveChoiceGroup(
             options = ThemeMode.entries,
             selected = themeMode,
-            label = { it.label },
+            label = { strings.translate(it.label) },
             onSelected = onThemeModeChange,
             modifier = Modifier.fillMaxWidth(),
         )
@@ -1298,18 +1442,19 @@ private fun HistoryDetail(
     history: List<HistoryEntry>,
     onClearHistory: () -> Unit,
 ) {
+    val strings = LocalAppStrings.current
     val context = LocalContext.current
     if (history.isEmpty()) {
         SettingCard(
             icon = Icons.Rounded.History,
-            title = "Sin búsquedas todavía",
-            subtitle = "Solo se guardan en este dispositivo",
+            title = strings.translate("Sin búsquedas todavía"),
+            subtitle = strings.translate("Solo se guardan en este dispositivo"),
             polygon = MaterialShapes.Cookie4Sided,
             accentContainer = MaterialTheme.colorScheme.tertiaryContainer,
             accentContent = MaterialTheme.colorScheme.onTertiaryContainer,
         ) {
             Text(
-                text = "Aún no hay búsquedas.",
+                text = strings.translate("Aún no hay búsquedas."),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -1332,12 +1477,18 @@ private fun HistoryDetail(
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Historial local",
+                        text = strings.translate("Historial local"),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = "${history.size} ${if (history.size == 1) "búsqueda" else "búsquedas"} · nunca sale del dispositivo",
+                        text = if (history.size == 1) {
+                            LocalAppStrings.current.translate("{0} search · never leaves the device")
+                                .replace("{0}", history.size.toString())
+                        } else {
+                            LocalAppStrings.current.translate("{0} searches · never leaves the device")
+                                .replace("{0}", history.size.toString())
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1345,7 +1496,7 @@ private fun HistoryDetail(
                 TextButton(onClick = onClearHistory) {
                     Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("Borrar")
+                    Text(strings.translate("Borrar"))
                 }
             }
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -1419,7 +1570,7 @@ private fun HistoryThumbnail(file: File) {
         if (image != null) {
             Image(
                 bitmap = image,
-                contentDescription = "Recorte de la búsqueda",
+                contentDescription = LocalAppStrings.current.translate("Recorte de la búsqueda"),
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
             )
@@ -1488,7 +1639,7 @@ private fun LanguagePickerDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Cerrar") }
+            TextButton(onClick = onDismiss) { Text(LocalAppStrings.current.translate("Cerrar")) }
         },
     )
 }
@@ -1497,21 +1648,14 @@ private fun LanguagePickerDialog(
 private fun AboutDetail(
     onReplayOnboarding: () -> Unit,
 ) {
+    val strings = LocalAppStrings.current
     SssCard(containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            ShapeIconBadge(
-                imageVector = Icons.Rounded.Search,
-                contentDescription = null,
-                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                polygon = MaterialShapes.Cookie9Sided,
-                badgeSize = 68.dp,
-                iconSize = 34.dp,
-            )
+            AppIconBadge(size = 68.dp)
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "Snake Screen Search",
@@ -1519,7 +1663,7 @@ private fun AboutDetail(
                     fontWeight = FontWeight.Bold,
                 )
                 Text(
-                    text = "Versión 0.1.2 · Software libre (MIT)",
+                    text = appVersionLine(strings),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1529,8 +1673,8 @@ private fun AboutDetail(
 
     SettingCard(
         icon = Icons.Rounded.Shield,
-        title = "Privacidad",
-        subtitle = "OCR y traducción sin conexión",
+        title = strings.translate("Privacidad"),
+        subtitle = strings.translate("OCR y traducción sin conexión"),
         polygon = MaterialShapes.Sunny,
         accentContainer = MaterialTheme.colorScheme.secondaryContainer,
         accentContent = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -1539,15 +1683,17 @@ private fun AboutDetail(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            FeatureChip(Icons.Rounded.Lock, "Sin telemetría")
-            FeatureChip(Icons.Rounded.DocumentScanner, "OCR local")
-            FeatureChip(Icons.Rounded.CheckCircle, "Red solo al buscar")
+            FeatureChip(Icons.Rounded.Lock, strings.translate("Sin telemetría"))
+            FeatureChip(Icons.Rounded.DocumentScanner, strings.translate("OCR local"))
+            FeatureChip(Icons.Rounded.CheckCircle, strings.translate("Red solo al buscar"))
         }
         Text(
-            text = "Online searches send your query to the provider you select. " +
-                "Google uses an internal WebView to run its JavaScript; it only contacts Google. " +
-                "There is no telemetry or analytics. OCR and translation are local. " +
-                "When opening thumbnails, the app downloads the image returned by the provider.",
+            text = strings.translate(
+                "Online searches send your query only to the provider you select. " +
+                    "Google uses an internal WebView to run its JavaScript; it only contacts Google. " +
+                    "There is no telemetry or analytics. OCR and translation are local. " +
+                    "When opening thumbnails, the app downloads the image returned by the provider.",
+            ),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -1555,17 +1701,50 @@ private fun AboutDetail(
 
     SettingCard(
         icon = Icons.Rounded.Info,
-        title = "Tecnología",
-        subtitle = "Componentes libres usados por SSS",
+        title = strings.translate("Tecnología"),
+        subtitle = strings.translate("Componentes libres usados por SSS"),
         polygon = MaterialShapes.Clover4Leaf,
         accentContainer = MaterialTheme.colorScheme.tertiaryContainer,
         accentContent = MaterialTheme.colorScheme.onTertiaryContainer,
     ) {
         Text(
-            text = "Tesseract4Android (Apache 2.0) · Jetpack Compose · Material 3 Expressive",
+            text = strings.translate("Tesseract4Android (Apache 2.0) · Jetpack Compose · Material 3 Expressive"),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+    }
+
+    val context = LocalContext.current
+    SettingCard(
+        icon = Icons.Rounded.Code,
+        title = strings.translate("Project repository"),
+        subtitle = strings.translate("Source code and issues"),
+        polygon = MaterialShapes.Cookie9Sided,
+        accentContainer = MaterialTheme.colorScheme.primaryContainer,
+        accentContent = MaterialTheme.colorScheme.onPrimaryContainer,
+    ) {
+        Text(
+            text = "github.com/Yevaku/snake-screen-search",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Button(
+            onClick = {
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/Yevaku/snake-screen-search"))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                runCatching { context.startActivity(intent) }.onFailure {
+                    android.widget.Toast.makeText(
+                        context,
+                        strings.translate("No browser available"),
+                        android.widget.Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            },
+            shape = RoundedCornerShape(50),
+            modifier = Modifier.fillMaxWidth().height(48.dp),
+        ) {
+            Text(strings.translate("Abrir"))
+        }
     }
 
     OutlinedButton(
@@ -1577,6 +1756,12 @@ private fun AboutDetail(
     ) {
         Icon(Icons.Rounded.Replay, contentDescription = null, modifier = Modifier.size(20.dp))
         Spacer(modifier = Modifier.width(8.dp))
-        Text("Ver introducción de nuevo")
+        Text(strings.translate("Ver introducción de nuevo"))
     }
 }
+
+private fun languageLabelFor(target: TranslationTarget, locale: Locale, systemLabel: String): String =
+    if (target.code == null) systemLabel else languageLabel(target.code, locale)
+
+private fun appVersionLine(strings: AppStrings): String =
+    "${strings.translate("Version")} ${BuildConfig.VERSION_NAME} · ${strings.translate("Free software (MIT)")}"

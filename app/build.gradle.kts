@@ -22,8 +22,8 @@ android {
         applicationId = "com.snakescreensearch"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.1.2"
+        versionCode = 4
+        versionName = "0.1.3"
     }
 
     signingConfigs {
@@ -60,6 +60,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 
@@ -80,5 +81,8 @@ dependencies {
         // con las mismas clases y librerías nativas.
         exclude(group = "com.github.adaptech-cz.Tesseract4Android", module = "tesseract4android-openmp")
     }
+    implementation("com.google.zxing:core:3.5.2")
+    implementation("org.jsoup:jsoup:1.21.2")
     debugImplementation("androidx.compose.ui:ui-tooling")
+    testImplementation("junit:junit:4.13.2")
 }

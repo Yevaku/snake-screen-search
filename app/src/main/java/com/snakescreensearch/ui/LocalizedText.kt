@@ -44,9 +44,6 @@ private object AppStringsStore {
             val base = code.substringBefore('-')
             if (base != code) map = loadLanguage(context, base)
         }
-        if (map == null && code != "es") {
-            map = loadLanguage(context, "en") ?: loadLanguage(context, "es")
-        }
         val finalMap = map.orEmpty()
         loadedLanguages[code] = finalMap
         return finalMap
@@ -78,7 +75,7 @@ private object AppStringsStore {
         if (tag.startsWith("zh", ignoreCase = true)) {
             return if (tag.contains("TW") || tag.contains("HK") || tag.contains("Hant")) "zh-TW" else "zh-CN"
         }
-        return locale.language.ifBlank { "es" }
+        return locale.language.ifBlank { "en" }
     }
 }
 
@@ -89,6 +86,9 @@ fun rememberAppStrings(languageCode: String): AppStrings {
         AppStrings(languageCode, AppStringsStore.forLanguage(context, languageCode))
     }
 }
+
+fun appStrings(context: Context, languageCode: String): AppStrings =
+    AppStrings(languageCode, AppStringsStore.forLanguage(context, languageCode))
 
 /** Texto localizado según el idioma de la app elegido en Ajustes. */
 @Composable

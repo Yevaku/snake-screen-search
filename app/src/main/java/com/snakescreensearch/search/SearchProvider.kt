@@ -10,7 +10,8 @@ enum class SearchProvider(val label: String, val badge: String) {
     BING("Bing", "B"),
     YANDEX("Yandex", "Y"),
     BRAVE("Brave", "Br"),
-    MOJEEK("Mojeek", "M");
+    MOJEEK("Mojeek", "M"),
+    STARTPAGE("Startpage", "S");
 
     fun next(): SearchProvider = entries[(ordinal + 1) % entries.size]
 
@@ -24,8 +25,12 @@ enum class SearchProvider(val label: String, val badge: String) {
             YANDEX -> "https://yandex.com/search/?text=$q"
             BRAVE -> "https://search.brave.com/search?q=$q"
             MOJEEK -> "https://www.mojeek.com/search?q=$q"
+            STARTPAGE -> "https://www.startpage.com/sp/search?query=$q"
         }
     }
+
+    val supportsPagination: Boolean
+        get() = this != YANDEX
 
     companion object {
         fun fromName(name: String?): SearchProvider =
@@ -60,8 +65,27 @@ enum class ImageProvider(
         }
     }
 
+    val supportsPagination: Boolean
+        get() = this != YANDEX
+
+    fun toSearchProvider(): SearchProvider? = when (this) {
+        GOOGLE -> SearchProvider.GOOGLE
+        DUCKDUCKGO -> SearchProvider.DUCKDUCKGO
+        BING -> SearchProvider.BING
+        YANDEX -> SearchProvider.YANDEX
+        OPENVERSE, WIKIMEDIA -> null
+    }
+
     companion object {
         fun fromName(name: String?): ImageProvider =
             runCatching { valueOf(name ?: "") }.getOrDefault(DUCKDUCKGO)
+
+        fun matching(provider: SearchProvider): ImageProvider? = when (provider) {
+            SearchProvider.GOOGLE -> GOOGLE
+            SearchProvider.DUCKDUCKGO -> DUCKDUCKGO
+            SearchProvider.BING -> BING
+            SearchProvider.YANDEX -> YANDEX
+            else -> null
+        }
     }
 }
